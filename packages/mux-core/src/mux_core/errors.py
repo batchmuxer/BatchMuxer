@@ -20,3 +20,15 @@ class MatchingError(BatchMuxerError):
 
 class SelectionError(BatchMuxerError):
     """A selection or template is invalid or cannot be applied."""
+
+
+class MetadataError(BatchMuxerError):
+    """Metadata or naming resolution failed."""
+
+
+class ExecutionError(BatchMuxerError):
+    """Approved media execution failed."""
+
+
+class ExecutionCancelled(ExecutionError):
+    """Execution was cancelled before publication."""

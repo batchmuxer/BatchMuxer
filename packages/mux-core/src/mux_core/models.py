@@ -111,6 +111,9 @@ class Stream(Contract):
     height: int | None = Field(default=None, ge=1)
     duration_seconds: float | None = Field(default=None, ge=0)
     disposition: Disposition = Field(default_factory=Disposition)
+    attachment_name: str | None = None
+    attachment_mime: str | None = None
+    attachment_size: int | None = Field(default=None, ge=0)
 
 
 class MediaAsset(Contract):
@@ -152,11 +155,32 @@ class TrackChoice(Contract):
         return self
 
 
+class Tag(Contract):
+    name: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,79}$")
+    value: str = Field(max_length=16000)
+
+
+class ExternalAttachment(Contract):
+    source: SourceSnapshot
+    name: str = Field(min_length=1, max_length=240)
+    mime_type: str = Field(pattern=r"^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$")
+    description: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("name")
+    @classmethod
+    def safe_name(cls, value: str) -> str:
+        if value in (".", "..") or any(c in value for c in "/\\") or any(ord(c) < 32 for c in value):
+            raise ValueError("attachment name must be a safe basename")
+        return value
+
+
 class OutputJob(Contract):
     id: UUID = Field(default_factory=uuid4)
     output_path: Path
     tracks: Annotated[tuple[TrackChoice, ...], Field(min_length=1)]
     title: str | None = None
+    tags: tuple[Tag, ...] = ()
+    attachments: tuple[ExternalAttachment, ...] = ()
 
     _absolute_path = field_validator("output_path")(absolute_path)
 
@@ -167,6 +191,10 @@ class OutputJob(Contract):
         ids = {(t.source_path, t.stream_index) for t in self.tracks}
         if len(ids) != len(self.tracks):
             raise ValueError("duplicate track selection")
+        if len({t.name for t in self.tags}) != len(self.tags):
+            raise ValueError("duplicate global tag")
+        if len({a.name.casefold() for a in self.attachments}) != len(self.attachments):
+            raise ValueError("duplicate external attachment name")
         if not any(t.kind == StreamKind.VIDEO for t in self.tracks):
             raise ValueError("an output job requires a video track")
         return self
@@ -189,7 +217,7 @@ class MuxPlan(Contract):
             raise ValueError("duplicate output paths")
         if len({j.id for j in self.jobs}) != len(self.jobs):
             raise ValueError("duplicate job IDs")
-        if outputs.intersection(assets):
+        if outputs.intersection(set(assets) | {a.source.path for j in self.jobs for a in j.attachments}):
             raise ValueError("output cannot replace an input")
         for job in self.jobs:
             for choice in job.tracks:

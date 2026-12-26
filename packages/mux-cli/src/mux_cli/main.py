@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -17,13 +18,18 @@ from mux_core.acquisition import AcquisitionLimits, acquire_archive, acquire_loc
 from mux_core.documents import read_document, render_document
 from mux_core.inspection import Inspection, inspect_session
 from mux_core.matching import EpisodeKey, MatchOptions
-from mux_core.models import SessionKind, TrackChoice
-from mux_core.selection import EpisodeOverride, SelectionTemplate, derive_template, preview_selection
+from mux_core.models import ExternalAttachment, MuxPlan, PlanApproval, SessionKind, TrackChoice
+from mux_core.artifacts import write_new_json
+from mux_core.execution import execute_job
+from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
+from mux_core.output import materialize_plan
+from mux_core.planning import approve_plan, plan_digest
+from mux_core.selection import EpisodeOverride, SelectionPreview, SelectionTemplate, derive_template, preview_selection
 from mux_core.discovery import scan as scan_paths
 from mux_core.errors import BatchMuxerError
 from mux_core.probing import probe as probe_file
 
-app = typer.Typer(no_args_is_help=True, help="BatchMuxer — acquisition and selection preview")
+app = typer.Typer(no_args_is_help=True, help="BatchMuxer — approved batch Matroska authoring")
 error_console = Console(stderr=True)
 
 
@@ -169,6 +175,89 @@ def preview(
         if not result.ready:
             raise typer.Exit(2)
     except (BatchMuxerError, ValidationError, ValueError) as exc:
+        _report_error(exc)
+
+
+@app.command("metadata-search")
+def metadata_search(query: str, allow_network: Annotated[bool, typer.Option("--allow-network")] = False) -> None:
+    """Search TVmaze series; explicit network opt-in required."""
+    import json
+    try:
+        typer.echo(json.dumps([x.model_dump(mode="json") for x in search_tvmaze(query, allow_network=allow_network)], indent=2))
+    except (BatchMuxerError, ValidationError, ValueError) as exc:
+        _report_error(exc)
+
+
+@app.command("metadata-resolve")
+def metadata_resolve(show_id: int, report: Path,
+                     allow_network: Annotated[bool, typer.Option("--allow-network")] = False) -> None:
+    """Resolve TVmaze series and episode titles for a matched session."""
+    try:
+        inspection = Inspection.model_validate(read_document(report))
+        episodes = tuple(g.episode for g in inspection.matches.groups if g.episode)
+        result = tvmaze_metadata(show_id, episodes, allow_network=allow_network)
+        typer.echo(result.model_dump_json(indent=2))
+    except (BatchMuxerError, ValidationError, ValueError) as exc:
+        _report_error(exc)
+
+
+@app.command("plan")
+def plan_command(
+    report: Path, preview_file: Path,
+    output_dir: Annotated[Path, typer.Option()],
+    metadata: Annotated[Path | None, typer.Option()] = None,
+    pattern: Annotated[str | None, typer.Option()] = None,
+    attachments: Annotated[Path | None, typer.Option(help="JSON/YAML ExternalAttachment array")] = None,
+) -> None:
+    """Materialize an immutable reviewable plan without creating media."""
+    try:
+        inspection = Inspection.model_validate(read_document(report))
+        selected = SelectionPreview.model_validate(read_document(preview_file))
+        info = MetadataBundle.model_validate(read_document(metadata)) if metadata else None
+        extra = TypeAdapter(tuple[ExternalAttachment, ...]).validate_python(read_document(attachments)) if attachments else ()
+        plan = materialize_plan(inspection, selected, output_dir=output_dir, metadata=info,
+                                pattern=pattern, attachments=extra)
+        typer.echo(plan.model_dump_json(indent=2))
+    except (BatchMuxerError, ValidationError, ValueError, OSError) as exc:
+        _report_error(exc)
+
+
+@app.command("approve")
+def approve_command(plan_file: Path, approved_by: Annotated[str, typer.Option()],
+                    out: Annotated[Path, typer.Option(help="New approval JSON file")],
+                    confirm: Annotated[bool, typer.Option("--confirm")] = False) -> None:
+    """Record explicit approval of this exact immutable plan."""
+    try:
+        plan = MuxPlan.model_validate(read_document(plan_file))
+        approval = approve_plan(plan, approved_by=approved_by, confirm=confirm)
+        write_new_json(out, approval)
+        typer.echo(approval.model_dump_json(indent=2))
+    except (BatchMuxerError, ValidationError, ValueError, OSError) as exc:
+        _report_error(exc)
+
+
+@app.command("execute")
+def execute_command(plan_file: Path, approval_file: Path,
+                    artifacts: Annotated[Path, typer.Option()],
+                    job_id: Annotated[UUID | None, typer.Option()] = None,
+                    timeout: Annotated[float, typer.Option(min=1, max=86400)] = 7200) -> None:
+    """Execute approved jobs sequentially; never replace an existing output."""
+    import json
+    try:
+        plan = MuxPlan.model_validate(read_document(plan_file))
+        approval = PlanApproval.model_validate(read_document(approval_file))
+        chosen = [job_id] if job_id else [j.id for j in plan.jobs]
+        results = []
+        for identifier in chosen:
+            result = execute_job(plan, approval, identifier, artifact_root=artifacts, timeout=timeout,
+                                 on_progress=lambda p: error_console.print(f"{p.percent}% {p.message}", markup=False))
+            results.append(result)
+            if result.state != "succeeded":
+                break
+        typer.echo(json.dumps([r.model_dump(mode="json") for r in results], indent=2))
+        if any(r.state != "succeeded" for r in results):
+            raise typer.Exit(2)
+    except (BatchMuxerError, ValidationError, ValueError, OSError) as exc:
         _report_error(exc)
 
 

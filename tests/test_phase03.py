@@ -1,0 +1,204 @@
+"""Approved planning/execution tests including real audio encoding and mocked final mux."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import threading
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from mux_core.artifacts import write_new_json
+from mux_core.encoding import audio_command
+from mux_core.errors import MetadataError, PlanSafetyError, ExecutionError
+from mux_core.execution import execute_job, _process
+from mux_core.inspection import inspect_session
+from mux_core.metadata import MetadataBundle, TitleMetadata, EpisodeMetadata, tvmaze_metadata, search_tvmaze
+from mux_core.models import ExternalAttachment, MuxPlan, OutputJob, SourceSnapshot, MediaAsset, Stream, TrackChoice
+from mux_core.muxing import Identification, IdentifiedTrack, MuxTrack, translate_stream, build_mux_command, identify
+from mux_core.output import materialize_plan, render_filename
+from mux_core.planning import approve_plan, plan_digest
+from mux_core.probing import probe
+from mux_core.selection import GroupSelection, SelectionPreview
+from mux_core.validation import validate_output
+
+
+class NamingMetadataTests(unittest.TestCase):
+    def test_portable_filename(self):
+        self.assertEqual(render_filename("{series} - S{season:02d}E{episode:02d}",
+                                        {"series": "Demo", "season": 1, "episode": 2}), "Demo - S01E02.mkv")
+        for pattern in ("../x", "CON", "{title.__class__}", "{title!r}", "{season:999999d}", "{unknown}", "bad:filename"):
+            with self.subTest(pattern=pattern), self.assertRaises(MetadataError):
+                render_filename(pattern, {"title": "Demo", "season": 1})
+
+    def test_tvmaze_explicit_opt_in(self):
+        with self.assertRaises(MetadataError):
+            search_tvmaze("Demo")
+
+    def test_mocked_tvmaze_metadata(self):
+        from mux_core.matching import EpisodeKey
+        show = {"id": 7, "name": "Demo", "premiered": "2020-01-01", "summary": "<p>A &amp; B</p>"}
+        episode = {"season": 1, "number": 2, "name": "Second", "summary": "<b>Synopsis</b>", "airdate": "2020-01-02"}
+        with patch("mux_core.metadata._fetch", side_effect=[show, episode]):
+            result = tvmaze_metadata(7, (EpisodeKey(season=1, episode=2),), allow_network=True)
+        self.assertEqual(result.title.synopsis, "A & B")
+        self.assertEqual(result.episodes[0].title, "Second")
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+
+    def asset(self):
+        source = self.root / "input.mkv"
+        source.write_bytes(b"sample")
+        return MediaAsset(source=SourceSnapshot.from_path(source), streams=(
+            Stream(index=8, kind="video", codec="h264", width=64, height=48),
+            Stream(index=3, kind="audio", codec="aac", language="eng", channels=2),
+        ))
+
+    def make_plan(self, asset, *, audio_action="copy", audio_codec=None):
+        from uuid import uuid4
+        job = OutputJob(output_path=self.root / "output.mkv", tracks=(
+            TrackChoice(source_path=asset.source.path, stream_index=next(s.index for s in asset.streams if s.kind=="video"), kind="video"),
+            TrackChoice(source_path=asset.source.path, stream_index=next(s.index for s in asset.streams if s.kind=="audio"), kind="audio",
+                        action=audio_action, audio_codec=audio_codec),
+        ))
+        return MuxPlan(session_id=uuid4(), assets=(asset,), jobs=(job,))
+
+
+class MappingTests(Fixture):
+    def test_non_equivalent_ids(self):
+        asset = self.asset()
+        info = Identification((IdentifiedTrack(42, "video", "V_MPEG4/ISO/AVC", "AVC/H.264", {"pixel_dimensions":"64x48"}),
+                               IdentifiedTrack(19, "audio", "A_AAC", "AAC", {"language":"eng", "audio_channels":2})), ())
+        self.assertEqual(translate_stream(asset, 8, info), 42)
+        self.assertEqual(translate_stream(asset, 3, info), 19)
+        plan = self.make_plan(asset)
+        job = plan.jobs[0]
+        command = build_mux_command("mkvmerge", job, (MuxTrack(asset.source.path,42,job.tracks[0]),
+                                    MuxTrack(asset.source.path,19,job.tracks[1])), self.root/"temp.mkv")
+        self.assertIn("0:42,0:19", command)
+        self.assertIn("--no-attachments", command)
+        self.assertIn("42", command)
+        self.assertIn("19", command)
+
+    def test_ambiguous_mapping_blocks(self):
+        asset = self.asset()
+        duplicate = IdentifiedTrack(5,"audio","A_AAC","AAC",{"audio_channels":2})
+        second = IdentifiedTrack(6,"audio","A_AAC","AAC",{"audio_channels":2})
+        with self.assertRaises(ExecutionError):
+            translate_stream(asset,3,Identification((duplicate,second),()))
+
+    def test_audio_argv_never_video(self):
+        asset = self.asset()
+        job = self.make_plan(asset,audio_action="encode",audio_codec="opus").jobs[0]
+        argv = audio_command("ffmpeg",job.tracks[1],self.root/"audio.mka")
+        self.assertIn("-vn",argv)
+        self.assertIn("0:3",argv)
+        self.assertIn("libopus",argv)
+        with self.assertRaises(ExecutionError):
+            audio_command("ffmpeg",job.tracks[0],self.root/"video.mkv")
+
+    def test_approval_required_before_artifacts(self):
+        plan = self.make_plan(self.asset())
+        with self.assertRaises(PlanSafetyError):
+            execute_job(plan,None,plan.jobs[0].id,artifact_root=self.root/"artifacts")
+        self.assertFalse((self.root/"artifacts").exists())
+
+    def test_approval_artifact_never_overwrites(self):
+        plan = self.make_plan(self.asset())
+        approval = approve_plan(plan,approved_by="operator",confirm=True)
+        path = write_new_json(self.root/"approval.json",approval)
+        with self.assertRaises(FileExistsError):
+            write_new_json(path,approval)
+
+    def test_missing_mkvmerge_reports_failure(self):
+        plan = self.make_plan(self.asset())
+        approval = approve_plan(plan,approved_by="tester",confirm=True)
+        with patch("mux_core.execution.shutil.which", return_value=None):
+            result = execute_job(plan,approval,plan.jobs[0].id,artifact_root=self.root/"artifacts")
+        self.assertEqual(result.state,"failed")
+        self.assertIn("mkvmerge",result.error)
+        self.assertFalse(plan.jobs[0].output_path.exists())
+        self.assertTrue((result.artifact_dir/"result.json").is_file())
+
+    def test_precancelled_job(self):
+        plan = self.make_plan(self.asset())
+        approval = approve_plan(plan,approved_by="tester",confirm=True)
+        event = threading.Event()
+        event.set()
+        result = execute_job(plan,approval,plan.jobs[0].id,artifact_root=self.root/"artifacts",cancel=event)
+        self.assertEqual(result.state,"cancelled")
+        self.assertFalse(plan.jobs[0].output_path.exists())
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"media executables unavailable")
+class RealMediaTests(Fixture):
+    def synthetic(self):
+        source = self.root/"media.mkv"
+        subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-f","lavfi","-i","color=c=black:s=64x48:r=5",
+                        "-f","lavfi","-i","anullsrc=r=48000:cl=mono","-t","0.6","-c:v","ffv1","-c:a","pcm_s16le",
+                        str(source)],check=True,timeout=20)
+        return source
+
+    def test_materialize_resolved_plan_deterministically(self):
+        source = self.synthetic()
+        report = inspect_session([source],name="Demo",kind="movie")
+        group = report.matches.groups[0]
+        asset = group.assets[0]
+        choices = tuple(TrackChoice(source_path=source,stream_index=s.index,kind=s.kind) for s in asset.streams)
+        preview = SelectionPreview(session_id=report.session.id,selections=(GroupSelection(tracks=choices),),ready=True)
+        metadata = MetadataBundle(title=TitleMetadata(title="Demo: film",year=2020))
+        plan = materialize_plan(report,preview,output_dir=self.root/"outputs",metadata=metadata)
+        same = materialize_plan(report,preview,output_dir=self.root/"outputs",metadata=metadata)
+        self.assertEqual(plan_digest(plan),plan_digest(same))
+        self.assertEqual(plan.jobs[0].output_path.name,"Demo_ film (2020).mkv")
+        self.assertFalse(plan.jobs[0].output_path.exists())
+        self.assertEqual(plan.jobs[0].tracks[0].default, asset.streams[0].disposition.default)
+
+    def test_real_audio_encode_and_mock_final_mux(self):
+        source = self.synthetic()
+        asset = probe(source)
+        plan = self.make_plan(asset,audio_action="encode",audio_codec="opus")
+        approval = approve_plan(plan,approved_by="tester",confirm=True)
+        before = source.read_bytes()
+        seen = []
+        def identify_fake(path, **kwargs):
+            actual = probe(path)
+            return Identification(tuple(IdentifiedTrack(100+s.index,s.kind,
+                                "V_FFV1" if s.kind=="video" else ("A_OPUS" if s.codec=="opus" else "A_PCM/INT/LIT"),
+                                s.codec or "",{}) for s in actual.streams),())
+        def process_fake(args, log, **kwargs):
+            if args[0] == "fake-mkvmerge":
+                seen.append(args)
+                dest = Path(args[args.index("--output")+1])
+                intermediate = next(Path(arg) for arg in args if arg.endswith(".mka"))
+                # Test double only: exercise real output validation and publication;
+                # production implementation never uses FFmpeg as final muxer.
+                subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-i",str(source),"-i",str(intermediate),
+                                "-map","0:v:0","-map","1:a:0","-c","copy",str(dest)],check=True,timeout=20)
+                return 0
+            return _process(args,log,**kwargs)
+        with patch("mux_core.execution.identify",side_effect=identify_fake), patch("mux_core.execution._process",side_effect=process_fake):
+            result = execute_job(plan,approval,plan.jobs[0].id,artifact_root=self.root/"artifacts",mkvmerge="fake-mkvmerge")
+        self.assertEqual(result.state,"succeeded",result.error)
+        output = probe(result.output_path)
+        self.assertEqual([s.codec for s in output.streams],["ffv1","opus"])
+        self.assertEqual(source.read_bytes(),before)
+        self.assertTrue(seen)
+        with self.assertRaises(PlanSafetyError):
+            execute_job(plan,approval,plan.jobs[0].id,artifact_root=self.root/"artifacts",mkvmerge="fake-mkvmerge")
+
+    @unittest.skipUnless(shutil.which("mkvmerge"),"MKVMerge executable unavailable")
+    def test_real_mkvmerge_pipeline(self):
+        source = self.synthetic()
+        asset = probe(source)
+        plan = self.make_plan(asset,audio_action="encode",audio_codec="opus")
+        approval = approve_plan(plan,approved_by="tester",confirm=True)
+        result = execute_job(plan,approval,plan.jobs[0].id,artifact_root=self.root/"artifacts")
+        self.assertEqual(result.state,"succeeded",result.error)
+        self.assertEqual([s.codec for s in probe(result.output_path).streams],["ffv1","opus"])
