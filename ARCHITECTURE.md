@@ -1,0 +1,95 @@
+# BatchMuxer architecture
+
+Status: foundation implementation (0–5 hour work package). Product name: BatchMuxer; distribution and CLI name: `batchmuxer`.
+
+## Product and invariants
+
+BatchMuxer is a local-first, batch Matroska authoring tool. A user builds a movie or series session, acquires/discovers media, matches companion inputs, chooses tracks, reviews a concrete output plan, explicitly approves it, and then executes jobs. Video is always stream-copied; only audio can optionally be encoded. Original inputs are not modified by default. No mux execution may occur without a validated, explicitly approved immutable plan.
+
+## Technology decisions
+
+| Layer | Choice |
+|---|---|
+| Shared engine | Python 3.12+, Pydantic 2 |
+| CLI | Typer, Rich |
+| Server | FastAPI, Uvicorn |
+| Persistence | SQLite, SQLAlchemy, Alembic |
+| Templates | YAML/JSON, versioned schemas |
+| Web | React, TypeScript, Vite |
+| Desktop (Windows/Linux) | Tauri; reuse web UI |
+| Tooling | uv workspace, Pytest |
+| Acquisition | Local files/folders, Aria2 for URLs, 7-Zip for archives |
+| Media | FFprobe for stream metadata, FFmpeg for optional audio encoding, MKVMerge for final Matroska mux |
+| Distribution | Python library/CLI, headless server, Docker, Windows/Linux desktop |
+
+Desktop, web and CLI must share the engine; do not implement separate mux logic in clients.
+
+## Logical flow
+
+```mermaid
+flowchart TD
+ UI[Desktop / Web UI] --> API[FastAPI]
+ CLI[CLI] --> CORE
+ API --> CORE[Shared mux_core]
+ PY[Python library] --> CORE
+ CORE --> SES[Session / acquisition / discovery]
+ SES --> PROBE[Probe and match]
+ PROBE --> SEL[Track selection / template inheritance]
+ SEL --> PLAN[Resolve metadata / output / validate plan]
+ PLAN --> APPROVAL[Explicit approval]
+ APPROVAL --> QUEUE[Execution / scheduler]
+ QUEUE --> ENCODE[Optional audio encode]
+ ENCODE --> MUX[MKVMerge]
+ QUEUE --> MUX
+ MUX --> VERIFY[Validate temporary output]
+ VERIFY --> COMMIT[Atomic output commit / artifacts]
+ CORE --> STORE[SQLite persistence]
+```
+
+## Module boundaries
+
+`packages/mux-core/src/mux_core/` is dependency-light and UI-free. Public DTOs are validated, versioned where persisted, and JSON serializable. The authoritative application state is in core/service storage, never duplicated in clients.
+
+| Boundary | Responsibility |
+|---|---|
+| models | Session, source, media asset, stream, selection, job plan and approval contracts |
+| acquisition | Download or extract into a dedicated workspace; never alter sources |
+| discovery | Deterministic local file inventory, with explicit warnings |
+| matching | Associate episode/movie sources with audio, subtitles and other companions |
+| probing | Tool adapter and normalized FFprobe metadata; preserve input stream identity |
+| selection | Reference-episode rules, per-episode override and track flags |
+| encoding | Audio-only conversion, cacheable intermediates |
+| muxing | MKVMerge track identity translation and assembly |
+| metadata | TVmaze/manual metadata, titles and tags |
+| output | Validated custom naming, collision checks and atomic publication |
+| execution / scheduler | Approved plans, job lifecycle, cancellation and concurrency |
+| artifacts / validation | Logs, reports, manifests, post-mux checks |
+| storage | SQLite models, migrations, repositories |
+| backends | Shell-free subprocess adapters and capability discovery |
+
+The first package implements models, local discovery, FFprobe normalization, backend diagnostics and a plan/approval contract. Remaining modules are listed as boundaries, not presented as implemented.
+
+## Repository
+
+- `packages/mux-core`: shared Python library (`mux_core`).
+- `packages/mux-cli`: Typer/Rich client (`mux_cli`), `batchmuxer` command.
+- `packages/mux-server`: FastAPI server (`mux_server`).
+- `apps/frontend`: React/Vite UI, planned.
+- `apps/desktop`: Tauri wrapper, planned.
+- `deployment`: Docker and release packaging, planned.
+- `tests`: unit, integration and end-to-end tests.
+- `docs`: decisions and implementation checkpoints.
+
+## Safety decisions (foundation)
+
+- Scan local files only; no symlink traversal or automatic network acquisition in this phase.
+- Identify a source with its resolved absolute path, size and nanosecond modification timestamp. This is a change-detection fingerprint, not a cryptographic file-content hash.
+- Track identities are pairs of source path and FFprobe stream index. Do not assume these indices are MKVMerge track IDs.
+- An approved plan carries a SHA-256 digest of canonical plan JSON. Any changed plan must be reapproved; approval is an integrity binding, not user authentication or a signature.
+- Validate output paths, duplicate output/track identities, and stale source snapshots. The later executor must repeat checks immediately before running, use temporary output and publish without overwriting existing files by default.
+- No shell interpolation; external tool calls pass argument vectors, have timeouts, and collect errors.
+- Future headless APIs should restrict authorized file roots, authenticate access and avoid arbitrary remote command execution. This phase exposes health only, not filesystem endpoints.
+
+## Open design items
+
+Specific matching heuristics, MKVMerge track-id mapping, audio encoder presets, metadata field schema, naming tokens, job concurrency policy and persistence migrations will be specified through subsequent phase implementation and tests. Do not assume their completion from this architecture.
