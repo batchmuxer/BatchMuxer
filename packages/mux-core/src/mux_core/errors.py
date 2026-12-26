@@ -32,3 +32,7 @@ class ExecutionError(BatchMuxerError):
 
 class ExecutionCancelled(ExecutionError):
     """Execution was cancelled before publication."""
+
+
+class StoreError(BatchMuxerError):
+    """Persistent state or job lifecycle error."""

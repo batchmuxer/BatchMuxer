@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import asyncio
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+
+from mux_core.errors import StoreError
+from mux_core.execution import JobResult, Progress
+from mux_core.models import MediaAsset, MuxPlan, OutputJob, SourceSnapshot, Stream, TrackChoice
+from mux_core.scheduler import Scheduler
+from mux_core.storage import Store
+from mux_server.app import create_app
+from mux_server.config import Settings
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.dbpath = self.root / "db.sqlite"
+        self.store = Store(self.dbpath)
+        self.addCleanup(self.store.close)
+        source = self.root / "input.mkv"
+        source.write_bytes(b"fixture")
+        self.asset = MediaAsset(source=SourceSnapshot.from_path(source), streams=(Stream(index=0,kind="video",codec="ffv1"),))
+        self.plan = MuxPlan(session_id=uuid4(),assets=(self.asset,),jobs=(
+            OutputJob(output_path=self.root/"out.mkv",tracks=(TrackChoice(source_path=source,stream_index=0,kind="video"),)),))
+
+    def approved(self):
+        stored = self.store.save_plan(self.plan)
+        return self.store.approve(self.plan.id,digest=stored.digest,approved_by="operator",confirm=True)
+
+    def test_persist_roundtrip_and_migration(self):
+        saved = self.approved()
+        other = Store(self.dbpath)
+        try:
+            self.assertEqual(other.get_plan(self.plan.id),saved)
+            with other.engine.connect() as conn:
+                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(),"0002")
+        finally:
+            other.close()
+
+    def test_unapproved_and_wrong_digest_reject(self):
+        self.store.save_plan(self.plan)
+        with self.assertRaises(StoreError):
+            self.store.enqueue(self.plan.id)
+        with self.assertRaises(StoreError):
+            self.store.approve(self.plan.id,digest="0"*64,approved_by="user",confirm=True)
+
+    def test_queue_idempotence_cancel_and_recovery(self):
+        self.approved()
+        queued = self.store.enqueue(self.plan.id)
+        self.assertEqual(self.store.enqueue(self.plan.id),queued)
+        job = self.store.claim()
+        self.assertEqual(job.state,"running")
+        self.store.progress(job.id,Progress(stage="mux",percent=65,message="Working"))
+        self.assertEqual(self.store.get_job(job.id).progress,65)
+        self.assertTrue(self.store.cancel(job.id).cancel_requested)
+        self.assertEqual(self.store.recover_interrupted(),1)
+        self.assertEqual(self.store.get_job(job.id).state,"failed")
+
+    def test_cancel_queued(self):
+        self.approved()
+        job = self.store.enqueue(self.plan.id)[0]
+        self.assertEqual(self.store.cancel(job.id).state,"cancelled")
+        self.assertIsNone(self.store.claim())
+
+    def test_output_reservation(self):
+        self.approved()
+        self.store.enqueue(self.plan.id)
+        duplicate = MuxPlan(session_id=uuid4(),assets=self.plan.assets,jobs=self.plan.jobs)
+        saved = self.store.save_plan(duplicate)
+        self.store.approve(duplicate.id,digest=saved.digest,approved_by="operator",confirm=True)
+        with self.assertRaises(StoreError):
+            self.store.enqueue(duplicate.id)
+
+    def test_scheduler_persists_result_and_blocks_second_instance(self):
+        self.approved()
+        job = self.store.enqueue(self.plan.id)[0]
+        def executor(plan, approval, job_id, *, run_id, artifact_root, on_progress, **kwargs):
+            self.assertIsNotNone(approval)
+            on_progress(Progress(stage="mux",percent=60,message="test double"))
+            now = datetime.now(UTC)
+            return JobResult(run_id=run_id,plan_id=plan.id,job_id=job_id,state="failed",
+                             output_path=plan.jobs[0].output_path,artifact_dir=Path(artifact_root)/str(run_id),
+                             started_at=now,finished_at=now,error="simulated tool failure")
+        scheduler = Scheduler(self.store,self.root/"artifacts",executor=executor)
+        scheduler.start()
+        try:
+            conflicting = Scheduler(self.store,self.root/"artifacts",executor=executor)
+            with self.assertRaises(StoreError):
+                conflicting.start()
+            deadline = time.monotonic()+5
+            while self.store.get_job(job.id).state in ("queued","running") and time.monotonic()<deadline:
+                time.sleep(.05)
+            result = self.store.get_job(job.id)
+            self.assertEqual(result.state,"failed")
+            self.assertEqual(result.error,"simulated tool failure")
+        finally:
+            scheduler.stop()
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"media tools unavailable")
+class ApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_authenticated_pipeline_and_cancellation(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d).resolve()
+            media = base/"media"
+            media.mkdir()
+            source = media/"movie.mkv"
+            subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-f","lavfi","-i","color=c=black:s=64x48:r=5",
+                            "-t","0.6","-c:v","ffv1",str(source)],check=True,timeout=15)
+            token = "test-token-long-enough"
+            headers = {"Authorization":"Bearer "+token}
+            started = threading.Event()
+            def mock_executor(plan,approval,job_id,*,run_id,artifact_root,cancel,on_progress,**kwargs):
+                assert approval
+                started.set()
+                on_progress(Progress(stage="mux",percent=60,message="test worker"))
+                cancel.wait(5)
+                now = datetime.now(UTC)
+                return JobResult(run_id=run_id,plan_id=plan.id,job_id=job_id,state="cancelled" if cancel.is_set() else "failed",
+                    output_path=plan.jobs[0].output_path,artifact_dir=Path(artifact_root)/str(run_id),started_at=now,finished_at=now,error="test worker stopped")
+            app = create_app(Settings(token=token,roots=(media,),data_dir=base/"state"),worker_executor=mock_executor)
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test") as client:
+                    self.assertEqual((await client.get("/api/jobs")).status_code,401)
+                    self.assertEqual((await client.post("/api/sessions",headers=headers,json={"name":"bad","kind":"movie","paths":[str(base)]})).status_code,400)
+                    self.assertEqual((await client.post("/api/acquire/url",headers=headers,json={"url":"https://example.invalid","filename":"x","workspace":str(media),"allow_network":True})).status_code,400)
+                    resp = await client.post("/api/sessions",headers=headers,json={"name":"Demo","kind":"movie","paths":[str(source)]})
+                    self.assertEqual(resp.status_code,200,resp.text)
+                    report = resp.json()
+                    sid = report["session"]["id"]
+                    track = report["matches"]["groups"][0]["assets"][0]["streams"][0]
+                    resp = await client.post("/api/templates",headers=headers,json={"session_id":sid,"name":"Video",
+                        "choices":[{"source_path":str(source),"stream_index":track["index"],"kind":"video"}]})
+                    self.assertEqual(resp.status_code,200,resp.text)
+                    tid = resp.json()["id"]
+                    payload = {"session_id":sid,"template_id":tid}
+                    preview = await client.post("/api/preview",headers=headers,json=payload)
+                    self.assertTrue(preview.json()["ready"])
+                    resp = await client.post("/api/plans",headers=headers,json={**payload,"output_dir":str(media/"out")})
+                    self.assertEqual(resp.status_code,200,resp.text)
+                    stored = resp.json()
+                    pid = stored["plan"]["id"]
+                    url = "/api/plans/"+pid
+                    self.assertEqual((await client.post(url+"/enqueue",headers=headers)).status_code,400)
+                    self.assertEqual((await client.post(url+"/approve",headers=headers,json={"digest":stored["digest"],"approved_by":"tester","confirm":False})).status_code,400)
+                    approved = await client.post(url+"/approve",headers=headers,json={"digest":stored["digest"],"approved_by":"tester","confirm":True})
+                    self.assertEqual(approved.status_code,200,approved.text)
+                    self.assertIsNotNone(approved.json()["approval"])
+                    queued = await client.post(url+"/enqueue",headers=headers)
+                    self.assertEqual(queued.status_code,200,queued.text)
+                    jid = queued.json()[0]["id"]
+                    for _ in range(50):
+                        if started.is_set():
+                            break
+                        await asyncio.sleep(.05)
+                    self.assertTrue(started.is_set())
+                    self.assertEqual((await client.post("/api/jobs/"+jid+"/cancel",headers=headers)).status_code,200)
+                    for _ in range(50):
+                        result = (await client.get("/api/jobs/"+jid,headers=headers)).json()
+                        if result["state"] == "cancelled":
+                            break
+                        await asyncio.sleep(.05)
+                    self.assertEqual(result["state"],"cancelled")
+                    self.assertFalse((media/"out"/"Demo.mkv").exists())
+                    self.assertEqual((await client.get("/api/sessions",headers=headers)).json()[0]["session"]["id"],sid)

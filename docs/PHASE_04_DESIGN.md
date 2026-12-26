@@ -1,0 +1,5 @@
+# Phase 4 design — persistent job service
+
+SQLite + SQLAlchemy, versioned Alembic schema, persisted immutable inspections/templates/plans/approvals and per-output queue records. One scheduler service per database, configurable 1–4 workers, atomic queued-job claims, cancellation token, crash recovery (interrupted jobs fail; never blindly retry), progress and artifact reports. An approved plan is revalidated at enqueue and execution. API approval requires exact digest and explicit confirmation; execution only uses a stored server-issued approval. No endpoint executes user-supplied commands or accepts caller-supplied approval objects.
+
+FastAPI routes require a configured bearer token except health/static frontend. Explicit canonical authorized filesystem roots are required; reject symlink aliases/outside roots and protect service data directory. Network acquisition/TVmaze require both service opt-in and request opt-in. This is a trusted single-operator local/headless MVP, not multi-tenant isolation. Bind to loopback by default; TLS/reverse proxy needed for remote use. SQLite/worker concurrency operates within one service instance.

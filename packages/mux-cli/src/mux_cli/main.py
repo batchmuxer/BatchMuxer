@@ -24,6 +24,8 @@ from mux_core.execution import execute_job
 from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
 from mux_core.output import materialize_plan
 from mux_core.planning import approve_plan, plan_digest
+from mux_core.storage import Store
+from mux_core.scheduler import Scheduler
 from mux_core.selection import EpisodeOverride, SelectionPreview, SelectionTemplate, derive_template, preview_selection
 from mux_core.discovery import scan as scan_paths
 from mux_core.errors import BatchMuxerError
@@ -259,6 +261,69 @@ def execute_command(plan_file: Path, approval_file: Path,
             raise typer.Exit(2)
     except (BatchMuxerError, ValidationError, ValueError, OSError) as exc:
         _report_error(exc)
+
+
+@app.command("queue-submit")
+def queue_submit(plan_file: Path, database: Annotated[Path, typer.Option()],
+                 approved_by: Annotated[str, typer.Option()], confirm: Annotated[bool, typer.Option("--confirm")] = False) -> None:
+    """Explicitly approve and enqueue a local plan in SQLite."""
+    import json
+    db = None
+    try:
+        if not confirm:
+            raise BatchMuxerError("explicit confirmation is required")
+        plan = MuxPlan.model_validate(read_document(plan_file))
+        db = Store(database)
+        stored = db.save_plan(plan)
+        db.approve(plan.id, digest=stored.digest, approved_by=approved_by, confirm=confirm)
+        typer.echo(json.dumps([x.model_dump(mode="json") for x in db.enqueue(plan.id)], indent=2))
+    except (BatchMuxerError, ValidationError, ValueError, OSError) as exc:
+        _report_error(exc)
+    finally:
+        if db:
+            db.close()
+
+
+@app.command("jobs")
+def jobs_command(database: Annotated[Path, typer.Option()]) -> None:
+    """List persisted jobs and states."""
+    import json
+    db = Store(database)
+    try:
+        typer.echo(json.dumps([x.model_dump(mode="json") for x in db.jobs()], indent=2))
+    finally:
+        db.close()
+
+
+@app.command("cancel-job")
+def cancel_job(identifier: UUID, database: Annotated[Path, typer.Option()]) -> None:
+    """Request cancellation of a queued/running job."""
+    db = Store(database)
+    try:
+        typer.echo(db.cancel(identifier).model_dump_json(indent=2))
+    except BatchMuxerError as exc:
+        _report_error(exc)
+    finally:
+        db.close()
+
+
+@app.command("worker")
+def worker(database: Annotated[Path, typer.Option()], artifacts: Annotated[Path, typer.Option()],
+           workers: Annotated[int, typer.Option(min=1, max=4)] = 1) -> None:
+    """Run one local scheduler instance (Ctrl+C stops it)."""
+    import time
+    db = Store(database)
+    scheduler = Scheduler(db, artifacts, workers=workers)
+    try:
+        scheduler.start()
+        error_console.print("Worker running. Ctrl+C to stop.")
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        scheduler.stop()
+        db.close()
 
 
 if __name__ == "__main__":

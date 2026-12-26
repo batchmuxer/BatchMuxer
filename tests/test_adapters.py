@@ -13,7 +13,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             response = await client.get("/health")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "version": "0.1.0", "phase": "foundation"})
+        self.assertEqual(response.json(), {"status": "ok", "version": "0.1.0", "phase": "mvp"})
 
     async def test_no_execution_route(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:

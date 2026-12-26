@@ -1,19 +1,298 @@
-"""Foundation API. Filesystem access and mutating routes intentionally absent."""
+"""Authenticated local/headless BatchMuxer service."""
+from __future__ import annotations
 
-from fastapi import FastAPI
-from pydantic import BaseModel
+import hmac
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import Field, ValidationError
 
 from mux_core import __version__
+from mux_core.acquisition import AcquisitionLimits, acquire_archive, acquire_local, acquire_url
+from mux_core.backends import discover_tools
+from mux_core.errors import BatchMuxerError, StoreError
+from mux_core.inspection import inspect_session
+from mux_core.matching import EpisodeKey, MatchOptions
+from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
+from mux_core.models import Contract, ExternalAttachment, SessionKind, SourceSnapshot, TrackChoice
+from mux_core.output import materialize_plan
+from mux_core.scheduler import Scheduler
+from mux_core.selection import EpisodeOverride, SelectionTemplate, derive_template, preview_selection
+from mux_core.storage import Store
+from .config import RootGuard, Settings
 
-app = FastAPI(title="BatchMuxer", version=__version__)
 
-
-class Health(BaseModel):
+class Health(Contract):
     status: str
     version: str
     phase: str
 
 
-@app.get("/health", response_model=Health, tags=["system"])
-def health() -> Health:
-    return Health(status="ok", version=__version__, phase="foundation")
+class LocalRequest(Contract):
+    paths: tuple[Path, ...] = Field(min_length=1)
+    recursive: bool = True
+
+
+class ArchiveRequest(Contract):
+    path: Path
+    workspace: Path
+    backend: str = "auto"
+    limits: AcquisitionLimits = Field(default_factory=AcquisitionLimits)
+
+
+class URLRequest(Contract):
+    url: str
+    filename: str
+    workspace: Path
+    backend: str = "auto"
+    allow_network: bool = False
+    limits: AcquisitionLimits = Field(default_factory=AcquisitionLimits)
+
+
+class SessionRequest(Contract):
+    name: str
+    kind: SessionKind
+    paths: tuple[Path, ...] = Field(min_length=1)
+    options: MatchOptions = Field(default_factory=MatchOptions)
+
+
+class TemplateRequest(Contract):
+    session_id: UUID
+    name: str
+    reference: EpisodeKey | None = None
+    choices: tuple[TrackChoice, ...] = Field(min_length=1)
+
+
+class PreviewRequest(Contract):
+    session_id: UUID
+    template_id: UUID
+    overrides: tuple[EpisodeOverride, ...] = ()
+
+
+class AttachmentRequest(Contract):
+    path: Path
+    name: str
+    mime_type: str
+    description: str | None = None
+
+
+class PlanRequest(PreviewRequest):
+    output_dir: Path
+    metadata: MetadataBundle | None = None
+    pattern: str | None = None
+    attachments: tuple[AttachmentRequest, ...] = ()
+
+
+class ApprovalRequest(Contract):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approved_by: str = Field(min_length=1, max_length=250)
+    confirm: bool = False
+
+
+class MetadataRequest(Contract):
+    session_id: UUID
+    show_id: int = Field(gt=0)
+    allow_network: bool = False
+
+
+def create_app(settings: Settings | None = None, *, worker_executor=None) -> FastAPI:
+    settings = settings or Settings.from_env()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        scheduler = store = None
+        try:
+            if settings.token and settings.roots:
+                if len(settings.token) < 16:
+                    raise StoreError("BATCHMUXER_TOKEN must be at least 16 characters")
+                guard = RootGuard(settings)
+                store = Store(guard.data / "batchmuxer.sqlite")
+                kwargs = {"executor": worker_executor} if worker_executor is not None else {}
+                scheduler = Scheduler(store, guard.data / "artifacts", workers=settings.workers, guard=guard.plan, **kwargs)
+                app.state.store, app.state.guard, app.state.scheduler = store, guard, scheduler
+                scheduler.start()
+            yield
+        finally:
+            if scheduler:
+                scheduler.stop()
+            if store:
+                store.close()
+
+    app = FastAPI(title="BatchMuxer", version=__version__, lifespan=lifespan)
+
+    def authorized(authorization: Annotated[str | None, Header()] = None) -> None:
+        if not settings.token or not settings.roots or not hasattr(app.state, "store"):
+            raise HTTPException(503, "Configure token, authorized media roots and service data directory")
+        if not authorization or not hmac.compare_digest(authorization, "Bearer " + settings.token):
+            raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
+
+    auth = [Depends(authorized)]
+
+    @app.exception_handler(BatchMuxerError)
+    def expected(_request: Request, exc: BatchMuxerError):
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @app.exception_handler(ValidationError)
+    def invalid(_request: Request, exc: ValidationError):
+        return JSONResponse(status_code=422, content={"detail": str(exc)[:2000]})
+
+    @app.exception_handler(OSError)
+    def filesystem(_request: Request, exc: OSError):
+        return JSONResponse(status_code=400, content={"detail": "Filesystem operation failed: " + str(exc)[:1000]})
+
+    def store() -> Store:
+        return app.state.store
+
+    def guard() -> RootGuard:
+        return app.state.guard
+
+    def check_inspection(inspection):
+        for source in inspection.session.sources:
+            guard().path(source.path)
+        return inspection
+
+    def selection(request: PreviewRequest):
+        inspection = check_inspection(store().get_inspection(request.session_id))
+        template = store().get_template(request.template_id).template
+        selected = preview_selection(inspection.matches, template, request.overrides,
+                                     inspection_warnings=inspection.warnings)
+        return inspection, selected
+
+    @app.get("/health", response_model=Health, tags=["system"])
+    def health() -> Health:
+        return Health(status="ok", version=__version__, phase="mvp")
+
+    @app.get("/api/config", dependencies=auth)
+    def configuration():
+        return {"roots": [str(p) for p in guard().roots], "workers": settings.workers, "allow_network": settings.allow_network}
+
+    @app.get("/api/tools", dependencies=auth)
+    def tools():
+        return discover_tools()
+
+    @app.post("/api/acquire/local", dependencies=auth)
+    def local(request: LocalRequest):
+        return acquire_local([guard().path(p) for p in request.paths], recursive=request.recursive)
+
+    @app.post("/api/acquire/archive", dependencies=auth)
+    def archive(request: ArchiveRequest):
+        return acquire_archive(guard().path(request.path), workspace=guard().path(request.workspace),
+                               backend=request.backend, limits=request.limits)
+
+    @app.post("/api/acquire/url", dependencies=auth)
+    def download(request: URLRequest):
+        if not settings.allow_network or not request.allow_network:
+            raise StoreError("network acquisition disabled or not explicitly authorized")
+        return acquire_url(request.url, filename=request.filename, workspace=guard().path(request.workspace),
+                           backend=request.backend, limits=request.limits, allow_network=True)
+
+    @app.get("/api/sessions", dependencies=auth)
+    def sessions():
+        return store().inspections()
+
+    @app.post("/api/sessions", dependencies=auth)
+    def new_session(request: SessionRequest):
+        for option in (*request.options.assignments, *request.options.primaries):
+            guard().path(option.source_path)
+        report = inspect_session([guard().path(p) for p in request.paths], name=request.name,
+                                 kind=request.kind, options=request.options)
+        return store().save_inspection(check_inspection(report))
+
+    @app.get("/api/sessions/{identifier}", dependencies=auth)
+    def session(identifier: UUID):
+        return check_inspection(store().get_inspection(identifier))
+
+    @app.get("/api/templates", dependencies=auth)
+    def templates():
+        return store().templates()
+
+    @app.post("/api/templates", dependencies=auth)
+    def new_template(request: TemplateRequest):
+        report = check_inspection(store().get_inspection(request.session_id))
+        value = derive_template(report.matches, name=request.name, reference=request.reference, choices=request.choices)
+        return store().save_template(value)
+
+    @app.post("/api/templates/import", dependencies=auth)
+    def import_template(template: SelectionTemplate):
+        return store().save_template(template)
+
+    @app.post("/api/preview", dependencies=auth)
+    def preview(request: PreviewRequest):
+        return selection(request)[1]
+
+    @app.get("/api/metadata/search", dependencies=auth)
+    def metadata_search(q: str, allow_network: bool = False):
+        if not settings.allow_network or not allow_network:
+            raise StoreError("TVmaze network access disabled or not explicitly authorized")
+        return search_tvmaze(q, allow_network=True)
+
+    @app.post("/api/metadata/resolve", dependencies=auth)
+    def metadata_resolve(request: MetadataRequest):
+        if not settings.allow_network or not request.allow_network:
+            raise StoreError("TVmaze network access disabled or not explicitly authorized")
+        report = check_inspection(store().get_inspection(request.session_id))
+        return tvmaze_metadata(request.show_id, tuple(g.episode for g in report.matches.groups if g.episode), allow_network=True)
+
+    @app.get("/api/plans", dependencies=auth)
+    def plans():
+        return store().plans()
+
+    @app.post("/api/plans", dependencies=auth)
+    def new_plan(request: PlanRequest):
+        report, selected = selection(request)
+        attachments = tuple(ExternalAttachment(source=SourceSnapshot.from_path(guard().path(a.path)),
+                            name=a.name, mime_type=a.mime_type, description=a.description) for a in request.attachments)
+        plan = materialize_plan(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
+                                pattern=request.pattern, attachments=attachments)
+        guard().plan(plan)
+        return store().save_plan(plan)
+
+    @app.get("/api/plans/{identifier}", dependencies=auth)
+    def plan(identifier: UUID):
+        return store().get_plan(identifier)
+
+    @app.post("/api/plans/{identifier}/approve", dependencies=auth)
+    def approve(identifier: UUID, request: ApprovalRequest):
+        guard().plan(store().get_plan(identifier).plan)
+        return store().approve(identifier, digest=request.digest, approved_by=request.approved_by, confirm=request.confirm)
+
+    @app.post("/api/plans/{identifier}/enqueue", dependencies=auth)
+    def enqueue(identifier: UUID):
+        guard().plan(store().get_plan(identifier).plan)
+        return store().enqueue(identifier)
+
+    @app.get("/api/jobs", dependencies=auth)
+    def jobs():
+        return store().jobs()
+
+    @app.get("/api/jobs/{identifier}", dependencies=auth)
+    def job(identifier: UUID):
+        return store().get_job(identifier)
+
+    @app.post("/api/jobs/{identifier}/cancel", dependencies=auth)
+    def cancel(identifier: UUID):
+        return app.state.scheduler.cancel(identifier)
+
+    @app.get("/api/jobs/{identifier}/log", dependencies=auth)
+    def job_log(identifier: UUID):
+        store().get_job(identifier)
+        path = guard().data / "artifacts" / str(identifier) / "execution.log"
+        if not path.is_file():
+            return {"text": ""}
+        if path.resolve() != path:
+            raise StoreError("invalid artifact path")
+        with path.open("rb") as f:
+            f.seek(max(0, path.stat().st_size - 65536))
+            return {"text": f.read(65536).decode("utf-8", errors="replace")}
+
+    if settings.frontend and (settings.frontend / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=settings.frontend, html=True), name="frontend")
+    return app
+
+
+app = create_app()

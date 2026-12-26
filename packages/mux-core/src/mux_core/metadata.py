@@ -67,6 +67,13 @@ def _summary(raw: Any) -> str | None:
     return " ".join(html.unescape(" ".join(parser.parts)).split())[:16000] or None
 
 
+class _TVmazeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://api.tvmaze.com/"):
+            raise MetadataError("unexpected TVmaze redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _fetch(endpoint: str, *, allow_network: bool, timeout: float = 20) -> Any:
     if not allow_network:
         raise MetadataError("explicit network opt-in is required for TVmaze")
@@ -75,7 +82,7 @@ def _fetch(endpoint: str, *, allow_network: bool, timeout: float = 20) -> Any:
     request = urllib.request.Request("https://api.tvmaze.com" + endpoint,
                                      headers={"User-Agent": "BatchMuxer/0.1", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.build_opener(_TVmazeRedirect()).open(request, timeout=timeout) as response:
             if not response.geturl().startswith("https://api.tvmaze.com/"):
                 raise MetadataError("unexpected TVmaze redirect")
             payload = response.read(2 * 1024 * 1024 + 1)
