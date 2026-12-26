@@ -1,6 +1,6 @@
 # BatchMuxer architecture
 
-Status: foundation implementation (0–5 hour work package). Product name: BatchMuxer; distribution and CLI name: `batchmuxer`.
+Status: Phase 2 implementation (0–10 hour work packages). Product name: BatchMuxer; distribution and CLI name: `batchmuxer`.
 
 ## Product and invariants
 
@@ -67,7 +67,7 @@ flowchart TD
 | storage | SQLite models, migrations, repositories |
 | backends | Shell-free subprocess adapters and capability discovery |
 
-The first package implements models, local discovery, FFprobe normalization, backend diagnostics and a plan/approval contract. Remaining modules are listed as boundaries, not presented as implemented.
+The first block implemented models, local discovery, FFprobe normalization, diagnostics and plan/approval contracts. The second implements local/archive/URL acquisition, conservative in-session matching, versioned semantic track selection and preview. The remaining boundaries are planned, not presented as implemented.
 
 ## Repository
 
@@ -80,9 +80,9 @@ The first package implements models, local discovery, FFprobe normalization, bac
 - `tests`: unit, integration and end-to-end tests.
 - `docs`: decisions and implementation checkpoints.
 
-## Safety decisions (foundation)
+## Safety decisions (foundation and acquisition)
 
-- Scan local files only; no symlink traversal or automatic network acquisition in this phase.
+- Local discovery skips symlink/junction traversal. Network acquisition requires explicit opt-in; external archives/downloads stage in fresh directories without altering originals. ZIP and HTTP(S) have native fallbacks, and 7-Zip writes individual member data through bounded stdout.
 - Identify a source with its resolved absolute path, size and nanosecond modification timestamp. This is a change-detection fingerprint, not a cryptographic file-content hash.
 - Track identities are pairs of source path and FFprobe stream index. Do not assume these indices are MKVMerge track IDs.
 - An approved plan carries a SHA-256 digest of canonical plan JSON. Any changed plan must be reapproved; approval is an integrity binding, not user authentication or a signature.
@@ -92,4 +92,4 @@ The first package implements models, local discovery, FFprobe normalization, bac
 
 ## Open design items
 
-Specific matching heuristics, MKVMerge track-id mapping, audio encoder presets, metadata field schema, naming tokens, job concurrency policy and persistence migrations will be specified through subsequent phase implementation and tests. Do not assume their completion from this architecture.
+Conservative matching and template rules are described in `docs/PHASE_02_DESIGN.md`. MKVMerge track-id mapping, audio encoder presets, metadata field schema, naming tokens, job concurrency policy and persistence migrations will be specified through subsequent phase implementation and tests. Do not assume their completion from this architecture.
