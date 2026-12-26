@@ -11,7 +11,7 @@ Start with [architecture](ARCHITECTURE.md), [requirements](REQUIREMENTS.md), [im
 Python 3.12+ and uv are required for the standard development setup.
 
 ```sh
-uv sync --all-packages
+uv sync --all-packages --locked
 uv run pytest
 uv run batchmuxer doctor
 uv run batchmuxer scan /path/to/media
@@ -22,3 +22,12 @@ uv run uvicorn mux_server.app:app --host 127.0.0.1 --port 8000
 The CLI uses JSON for machine-readable scan/probe responses. `GET /health` exposes the foundation server's status only. External tools (FFprobe, FFmpeg, MKVMerge, Aria2, 7-Zip) must be installed separately; `doctor` reports availability.
 
 See [the foundation checkpoint](docs/PHASE_01.md) for exact test results, limitations and next steps.
+
+## Python library example
+
+```sh
+uv run python examples/inspect_media.py /path/to/media
+uv run python examples/review_plan.py /path/to/movie.mkv /path/to/new-output.mkv
+```
+
+The second example prints a draft plan and prompts for explicit approval. It never muxes or creates output.
