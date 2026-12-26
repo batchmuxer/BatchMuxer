@@ -1,0 +1,20 @@
+services:
+  batchmuxer:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile
+    environment:
+      BATCHMUXER_TOKEN: "${BATCHMUXER_TOKEN:?Set a long random token}"
+      BATCHMUXER_ROOTS: /media
+      BATCHMUXER_DATA_DIR: /state
+      BATCHMUXER_WORKERS: "${BATCHMUXER_WORKERS:-1}"
+      BATCHMUXER_ALLOW_NETWORK: "${BATCHMUXER_ALLOW_NETWORK:-0}"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - "${BATCHMUXER_MEDIA_DIR:-./media}:/media"
+      - batchmuxer-state:/state
+    init: true
+    restart: unless-stopped
+volumes:
+  batchmuxer-state:

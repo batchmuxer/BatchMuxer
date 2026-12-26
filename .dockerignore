@@ -1,0 +1,17 @@
+.git
+.venv
+**/node_modules
+**/dist
+**/__pycache__
+**/*.pyc
+**/target
+**/*.tsbuildinfo
+.pytest_cache
+*.zip
+*.mkv
+*.sqlite*
+.env
+.env.*
+artifacts
+outputs
+downloads

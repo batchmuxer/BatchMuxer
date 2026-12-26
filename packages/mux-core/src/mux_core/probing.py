@@ -70,9 +70,9 @@ def parse_probe_json(source: SourceSnapshot, payload: str) -> MediaAsset:
                 height=_number(raw.get("height"), integral=True, positive=True),
                 duration_seconds=_number(raw.get("duration")),
                 disposition=Disposition(**{key: _flag(raw_disp.get(key)) for key in Disposition.model_fields}),
-                attachment_name=_string(tags.get("filename")) if stream_kind == StreamKind.ATTACHMENT else None,
-                attachment_mime=_string(tags.get("mimetype")) if stream_kind == StreamKind.ATTACHMENT else None,
-                attachment_size=_number(raw.get("extradata_size"), integral=True) if stream_kind == StreamKind.ATTACHMENT else None,
+                attachment_name=_string(tags.get("filename")) if stream_kind == StreamKind.ATTACHMENT or _flag(raw_disp.get("attached_pic")) else None,
+                attachment_mime=_string(tags.get("mimetype")) if stream_kind == StreamKind.ATTACHMENT or _flag(raw_disp.get("attached_pic")) else None,
+                attachment_size=_number(raw.get("extradata_size"), integral=True) if stream_kind == StreamKind.ATTACHMENT or _flag(raw_disp.get("attached_pic")) else None,
             ))
         fmt = doc.get("format", {})
         if not isinstance(fmt, dict):
@@ -81,6 +81,7 @@ def parse_probe_json(source: SourceSnapshot, payload: str) -> MediaAsset:
             source=source, container=_string(fmt.get("format_name")),
             duration_seconds=_number(fmt.get("duration")), title=_string(_tags(fmt.get("tags")).get("title")),
             streams=tuple(sorted(streams, key=lambda s: s.index)),
+            format_tags=tuple(sorted((k.upper(), v) for k, v in _tags(fmt.get("tags")).items() if isinstance(v, str))),
         )
     except (ValueError, TypeError, ValidationError) as exc:
         raise BackendError(f"invalid FFprobe response: {exc}") from exc

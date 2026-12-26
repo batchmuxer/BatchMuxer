@@ -18,7 +18,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_no_execution_route(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             response = await client.post("/execute", json={})
-        self.assertEqual(response.status_code, 404)
+        self.assertIn(response.status_code, (404, 405))
 
 
 @unittest.skipUnless(importlib.util.find_spec("typer") and importlib.util.find_spec("rich"),

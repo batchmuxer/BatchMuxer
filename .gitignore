@@ -23,3 +23,7 @@ outputs/
 *.webm
 *.zip
 *.7z
+
+*.tsbuildinfo
+*.scheduler.lock
+playwright-report/

@@ -122,6 +122,7 @@ class MediaAsset(Contract):
     duration_seconds: float | None = Field(default=None, ge=0)
     title: str | None = None
     streams: tuple[Stream, ...] = ()
+    format_tags: tuple[tuple[str, str], ...] = ()
 
     @model_validator(mode="after")
     def unique_streams(self) -> MediaAsset:

@@ -36,3 +36,8 @@ The initial work package delivers a runnable Python workspace structure and:
 4. FFprobe adapter with normalized streams, dispositions, metadata, process failures and timeout handling.
 5. Backend availability diagnostics; thin CLI and server foundation.
 6. Automated tests and a written verification checkpoint; no claim of a finished muxer.
+
+
+## MVP release qualification
+
+R01 is delivered as source for the desktop and Docker targets, not as verified binary installers or a built container image. R02–R15 have implemented workflows, with conservative limitations in matching, media formats, metadata and filesystem handling. The real integration tests demonstrate representative outputs; they do not establish exhaustive platform or codec compatibility. See `docs/RELEASE_CHECKLIST.md` for the verification matrix.

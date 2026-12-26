@@ -7,3 +7,5 @@ Verification: 12 Phase 3 tests passed, 7 subtests passed, 1 real-MKVMerge integr
 Conservative translation rejects indistinguishable tracks rather than assuming FFprobe stream index equals MKVMerge ID. Codec mapping covers common formats; unsupported or ambiguous formats require later fixtures/refinement. Output validation verifies track structure, metadata, codec/channel/dimensions and attachments, not a bit-for-bit video hash. Tags are passed in approved XML. Chapter authoring and standalone image-as-video edge cases are not supported. Atomic hard links require a filesystem that supports them. Explicit approval remains integrity binding; Phase 4 adds trusted SQLite approval storage and job management.
 
 CLI: `metadata-search`, `metadata-resolve`, `plan`, `approve`, `execute`.
+
+Final checkpoint follow-up: MKVMerge was later made available and the real movie and two-episode end-to-end tests passed. Global tag verification and attached-picture metadata handling were strengthened in Phase 5. See the release checklist for the remaining caveats.

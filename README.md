@@ -1,45 +1,66 @@
 # BatchMuxer
 
-Local-first batch Matroska authoring for movie and series sessions. Shared Python engine, CLI, headless API, and planned web/desktop clients. Video is always copied; only audio may be encoded.
+Local-first batch Matroska authoring for movie and series sessions. One shared Python core powers a CLI, headless API, React web workspace and Tauri desktop wrapper. Video is copy-only; only audio may be encoded.
 
-**Status:** Phase 2 — acquisition, matching and reference-template selection. This checkpoint does not mux or encode files.
+**Status: 0.1.0 MVP source checkpoint — all five planned implementation blocks.** Real media-tool and web-to-API integration tests pass on Linux. Native desktop installers, visual browser testing and Docker runtime verification still need their target environments. See [release checklist](docs/RELEASE_CHECKLIST.md).
 
-Start with [architecture](ARCHITECTURE.md), [requirements](REQUIREMENTS.md), [implementation plan](IMPLEMENTATION_PLAN.md), and [contributor instructions](AGENTS.md).
+## Quick start
 
-## Development
-
-Python 3.12+ and uv are required for the standard development setup.
+Install Python 3.12+, uv, Node.js 20.19+/22.12+ (Node 24 recommended), FFmpeg (including FFprobe), MKVToolNix (MKVMerge), and optionally Aria2 and 7-Zip. Make their executables available on PATH. From the repository root:
 
 ```sh
 uv sync --all-packages --locked
-uv run pytest
 uv run batchmuxer doctor
-uv run batchmuxer scan /path/to/media
-uv run batchmuxer probe /path/to/media.mkv
-uv run uvicorn mux_server.app:app --host 127.0.0.1 --port 8000
+npm ci --prefix apps/frontend
+npm run build --prefix apps/frontend
 ```
 
-The CLI uses JSON for machine-readable scan/probe responses. `GET /health` exposes the foundation server's status only. External tools (FFprobe, FFmpeg, MKVMerge, Aria2, 7-Zip) must be installed separately; `doctor` reports availability. Native ZIP and HTTP(S) acquisition are available as fallbacks.
-
-See the [Phase 2 checkpoint](docs/PHASE_02.md), [workflow guide](docs/PHASE_02_WORKFLOW.md) and earlier [foundation checkpoint](docs/PHASE_01.md) for test results, limitations and next steps.
-
-## Python library example
+**Linux (Bash):** replace the media directory with a real existing directory.
 
 ```sh
-uv run python examples/inspect_media.py /path/to/media
-uv run python examples/review_plan.py /path/to/movie.mkv /path/to/new-output.mkv
+mkdir -p "$HOME/BatchMuxer-media"
+export BATCHMUXER_ROOTS="$HOME/BatchMuxer-media"
+export BATCHMUXER_DATA_DIR="$HOME/.batchmuxer"
+export BATCHMUXER_TOKEN="$(uv run python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+printf 'Local access token: %s\n' "$BATCHMUXER_TOKEN"
+uv run batchmuxer-server
 ```
 
-The second example prints a draft plan and prompts for explicit approval. It never muxes or creates output.
+**Windows (PowerShell):**
 
-## Phase 2 CLI workflow
+```powershell
+New-Item -ItemType Directory -Force "$HOME\BatchMuxer-media" | Out-Null
+$env:BATCHMUXER_ROOTS = "$HOME\BatchMuxer-media"
+$env:BATCHMUXER_DATA_DIR = "$HOME\.batchmuxer"
+$env:BATCHMUXER_TOKEN = (uv run python -c "import secrets; print(secrets.token_urlsafe(32))").Trim()
+Write-Host "Local access token: $env:BATCHMUXER_TOKEN"
+uv run batchmuxer-server
+```
+
+Open **http://127.0.0.1:8000/** and enter your local token. Use paths inside the configured media directory. The token is held in UI memory, not permanent browser storage. Keep the service loopback-only and your token private. Network acquisition and TVmaze requests are off by default.
+
+1. Create a movie/series session and inspect sources.
+2. Review the groups, choose reference tracks, configure audio and track settings.
+3. Save/import a template, resolve the batch and apply any episode overrides.
+4. Enter metadata and output formatting; generate and inspect the exact plan.
+5. Explicitly approve, then enqueue; monitor progress, cancel where needed and inspect logs.
+
+The service never overwrites an existing output. It requires a separate state directory and a destination filesystem supporting hard links.
+
+## Other interfaces
+
+- [CLI and Python workflow](docs/USAGE.md) — from acquisition through approval, execution and queue.
+- [Docker and desktop setup](docs/USAGE.md#deployment) — source configurations with target prerequisites.
+- [OpenAPI interactive documentation](http://127.0.0.1:8000/docs) while the service is running. API routes use Bearer authentication.
+- [Architecture](ARCHITECTURE.md), [requirements](REQUIREMENTS.md), [implementation plan](IMPLEMENTATION_PLAN.md), [contributor instructions](AGENTS.md).
+- Checkpoints: [01](docs/PHASE_01.md), [02](docs/PHASE_02.md), [03](docs/PHASE_03.md), [04](docs/PHASE_04.md), [05](docs/PHASE_05.md).
+
+## Verification
 
 ```sh
-uv run batchmuxer acquire-local /path/to/media
-uv run batchmuxer acquire-archive /path/to/bundle.zip --workspace /path/to/staging --backend zip
-uv run batchmuxer match /path/to/media --kind series --name "Sample Series" > matches.json
-uv run batchmuxer template-create matches.json --choices choices.json --name "My tracks" --reference S01E01 > template.yaml
-uv run batchmuxer preview matches.json template.yaml --overrides overrides.yaml > preview.json
+uv run pytest -q
+npm test --prefix apps/frontend
+npm run build --prefix apps/frontend
 ```
 
-The explicit choices and overrides files are described in the [workflow guide](docs/PHASE_02_WORKFLOW.md). A preview with unresolved issues exits with status 2, while still returning its structured JSON report. No media is encoded or muxed.
+Some integrations skip when external binaries or a test service are unavailable. See the [release checklist](docs/RELEASE_CHECKLIST.md) for the complete verification inventory and remaining limitations. This source archive excludes dependencies, build outputs, media fixtures, credentials and local databases.

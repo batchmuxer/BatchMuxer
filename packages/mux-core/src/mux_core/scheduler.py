@@ -54,6 +54,7 @@ class Scheduler:
     def start(self) -> None:
         if self.threads:
             raise RuntimeError("scheduler already started")
+        self.stop_event.clear()
         self._acquire_service_lock()
         try:
             self.store.recover_interrupted()

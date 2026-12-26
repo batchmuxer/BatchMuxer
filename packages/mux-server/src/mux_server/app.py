@@ -133,6 +133,16 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     auth = [Depends(authorized)]
 
+    @app.middleware("http")
+    async def response_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        elif request.url.path == "/":
+            response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        return response
+
     @app.exception_handler(BatchMuxerError)
     def expected(_request: Request, exc: BatchMuxerError):
         return JSONResponse(status_code=400, content={"detail": str(exc)})
@@ -155,6 +165,13 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         for source in inspection.session.sources:
             guard().path(source.path)
         return inspection
+
+    def visible(value, check):
+        try:
+            check(value)
+            return True
+        except StoreError:
+            return False
 
     def selection(request: PreviewRequest):
         inspection = check_inspection(store().get_inspection(request.session_id))
@@ -193,7 +210,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     @app.get("/api/sessions", dependencies=auth)
     def sessions():
-        return store().inspections()
+        return tuple(i for i in store().inspections() if visible(i, check_inspection))
 
     @app.post("/api/sessions", dependencies=auth)
     def new_session(request: SessionRequest):
@@ -240,7 +257,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     @app.get("/api/plans", dependencies=auth)
     def plans():
-        return store().plans()
+        return tuple(p for p in store().plans() if visible(p.plan, guard().plan))
 
     @app.post("/api/plans", dependencies=auth)
     def new_plan(request: PlanRequest):
@@ -254,7 +271,9 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     @app.get("/api/plans/{identifier}", dependencies=auth)
     def plan(identifier: UUID):
-        return store().get_plan(identifier)
+        value = store().get_plan(identifier)
+        guard().plan(value.plan)
+        return value
 
     @app.post("/api/plans/{identifier}/approve", dependencies=auth)
     def approve(identifier: UUID, request: ApprovalRequest):
@@ -268,19 +287,22 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     @app.get("/api/jobs", dependencies=auth)
     def jobs():
-        return store().jobs()
+        return tuple(j for j in store().jobs() if visible(j.output_path, guard().path))
 
     @app.get("/api/jobs/{identifier}", dependencies=auth)
     def job(identifier: UUID):
-        return store().get_job(identifier)
+        value = store().get_job(identifier)
+        guard().path(value.output_path)
+        return value
 
     @app.post("/api/jobs/{identifier}/cancel", dependencies=auth)
     def cancel(identifier: UUID):
+        guard().path(store().get_job(identifier).output_path)
         return app.state.scheduler.cancel(identifier)
 
     @app.get("/api/jobs/{identifier}/log", dependencies=auth)
     def job_log(identifier: UUID):
-        store().get_job(identifier)
+        guard().path(store().get_job(identifier).output_path)
         path = guard().data / "artifacts" / str(identifier) / "execution.log"
         if not path.is_file():
             return {"text": ""}

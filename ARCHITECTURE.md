@@ -1,6 +1,6 @@
 # BatchMuxer architecture
 
-Status: Phase 2 implementation (0–10 hour work packages). Product name: BatchMuxer; distribution and CLI name: `batchmuxer`.
+Status: 0.1.0 MVP source implementation (all five planned work packages). Product name: BatchMuxer; distribution and CLI name: `batchmuxer`.
 
 ## Product and invariants
 
@@ -67,16 +67,16 @@ flowchart TD
 | storage | SQLite models, migrations, repositories |
 | backends | Shell-free subprocess adapters and capability discovery |
 
-The first block implemented models, local discovery, FFprobe normalization, diagnostics and plan/approval contracts. The second implements local/archive/URL acquisition, conservative in-session matching, versioned semantic track selection and preview. The remaining boundaries are planned, not presented as implemented.
+All boundaries above are implemented at MVP level. The checkpoints document actual tests, conservative exclusions and target-runtime limitations. Audio intermediates are per-job temporary files, not a reusable persistent encoding cache.
 
 ## Repository
 
 - `packages/mux-core`: shared Python library (`mux_core`).
 - `packages/mux-cli`: Typer/Rich client (`mux_cli`), `batchmuxer` command.
 - `packages/mux-server`: FastAPI server (`mux_server`).
-- `apps/frontend`: React/Vite UI, planned.
-- `apps/desktop`: Tauri wrapper, planned.
-- `deployment`: Docker and release packaging, planned.
+- `apps/frontend`: React/Vite UI.
+- `apps/desktop`: Tauri wrapper for the local Python service.
+- `deployment`: Docker and Compose definitions.
 - `tests`: unit, integration and end-to-end tests.
 - `docs`: decisions and implementation checkpoints.
 
@@ -86,10 +86,12 @@ The first block implemented models, local discovery, FFprobe normalization, diag
 - Identify a source with its resolved absolute path, size and nanosecond modification timestamp. This is a change-detection fingerprint, not a cryptographic file-content hash.
 - Track identities are pairs of source path and FFprobe stream index. Do not assume these indices are MKVMerge track IDs.
 - An approved plan carries a SHA-256 digest of canonical plan JSON. Any changed plan must be reapproved; approval is an integrity binding, not user authentication or a signature.
-- Validate output paths, duplicate output/track identities, and stale source snapshots. The later executor must repeat checks immediately before running, use temporary output and publish without overwriting existing files by default.
+- Validate output paths, duplicate output/track identities, and stale source snapshots. The executor repeats checks before running, uses temporary output and publishes with an atomic no-replacement hard link.
 - No shell interpolation; external tool calls pass argument vectors, have timeouts, and collect errors.
-- Future headless APIs should restrict authorized file roots, authenticate access and avoid arbitrary remote command execution. This phase exposes health only, not filesystem endpoints.
+- The headless API requires a bearer token, authorized media roots, separate service state and explicit online-operation consent. Jobs are submitted only from stored approved plans; there is no raw command execution endpoint. Use a trusted local single-operator deployment, not a public multi-tenant server.
 
-## Open design items
+## Further implementation details and limits
 
-Conservative matching and template rules are described in `docs/PHASE_02_DESIGN.md`. MKVMerge track-id mapping, audio encoder presets, metadata field schema, naming tokens, job concurrency policy and persistence migrations will be specified through subsequent phase implementation and tests. Do not assume their completion from this architecture.
+Conservative matching and templates are described in `docs/PHASE_02_DESIGN.md`, media execution and output planning in `docs/PHASE_03_DESIGN.md`, and persistent approvals/scheduling in `docs/PHASE_04_DESIGN.md`. The final UI presents server data and never constructs mux commands. The desktop wrapper launches or connects to a separately installed local Python service; it is not a standalone Python-embedded bundle. A single Uvicorn process holds the scheduler lock and supports one to four concurrent jobs.
+
+Native package builds, Docker runtime, graphical browser rendering, live TVmaze and broader media/platform compatibility require follow-up verification. See `docs/RELEASE_CHECKLIST.md`.

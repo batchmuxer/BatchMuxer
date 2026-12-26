@@ -11,7 +11,7 @@ def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
         raise ExecutionError("temporary output is not a nonempty Matroska file")
     streams = {(a.source.path, s.index): s for a in plan.assets for s in a.streams}
     expected = [t for t in job.tracks if t.kind != StreamKind.ATTACHMENT]
-    actual = [s for s in result.streams if s.kind != StreamKind.ATTACHMENT]
+    actual = [s for s in result.streams if s.kind != StreamKind.ATTACHMENT and not s.disposition.attached_pic]
     if len(expected) != len(actual):
         raise ExecutionError("output track count differs from approved selection")
     for i, (choice, out) in enumerate(zip(expected, actual, strict=True)):
@@ -33,12 +33,24 @@ def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
         if choice.forced is not None and choice.forced != out.disposition.forced:
             raise ExecutionError(f"output track {i} forced flag mismatch")
     count = sum(t.kind == StreamKind.ATTACHMENT for t in job.tracks) + len(job.attachments)
-    actual_attachments = [s for s in result.streams if s.kind == StreamKind.ATTACHMENT]
+    actual_attachments = [s for s in result.streams if s.kind == StreamKind.ATTACHMENT or s.disposition.attached_pic]
     if count != len(actual_attachments):
         raise ExecutionError("output attachment count differs from approved selection")
     for attachment in job.attachments:
         if not any(s.attachment_name == attachment.name and s.attachment_mime == attachment.mime_type
                    and (s.attachment_size is None or s.attachment_size == attachment.source.size) for s in actual_attachments):
             raise ExecutionError("external attachment metadata mismatch")
+    for choice in (t for t in job.tracks if t.kind == StreamKind.ATTACHMENT):
+        source = streams[(choice.source_path, choice.stream_index)]
+        if not any(s.attachment_name == source.attachment_name
+                   and (source.attachment_mime is None or s.attachment_mime == source.attachment_mime)
+                   and (source.attachment_size is None or s.attachment_size == source.attachment_size)
+                   for s in actual_attachments):
+            raise ExecutionError("embedded attachment metadata mismatch")
+    metadata = dict(result.format_tags)
+    aliases = {"PART_NUMBER": "TRACK", "TOTAL_PARTS": "TRACKTOTAL"}
+    for item in job.tags:
+        if metadata.get(item.name, metadata.get(aliases.get(item.name, ""))) != item.value:
+            raise ExecutionError(f"output global tag {item.name} mismatch")
     if job.title is not None and result.title != job.title:
         raise ExecutionError("output container title mismatch")
