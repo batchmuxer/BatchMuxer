@@ -132,11 +132,12 @@ def match(
     name: Annotated[str, typer.Option()],
     options: Annotated[Path | None, typer.Option(help="JSON/YAML MatchOptions document")] = None,
     timeout: Annotated[float, typer.Option(min=0.1, max=600)] = 30,
+    recursive: Annotated[bool, typer.Option("--recursive/--no-recursive")] = True,
 ) -> None:
     """Scan, probe and match media in one assigned movie/series session."""
     try:
         match_options = MatchOptions.model_validate(read_document(options)) if options else None
-        result = inspect_session(paths, name=name, kind=kind, options=match_options, timeout=timeout)
+        result = inspect_session(paths, name=name, kind=kind, options=match_options, timeout=timeout, recursive=recursive)
         typer.echo(result.model_dump_json(indent=2))
     except (BatchMuxerError, ValidationError, ValueError) as exc:
         _report_error(exc)

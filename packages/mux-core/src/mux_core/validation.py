@@ -2,8 +2,44 @@
 from __future__ import annotations
 
 from .errors import ExecutionError
-from .models import MediaAsset, MuxPlan, OutputJob, StreamKind, TrackAction
+from .models import MediaAsset, MuxPlan, OutputJob, Stream, StreamKind, TrackAction
 from .selection import _language
+
+
+def _attachments_match(expected: list[tuple[str | None, str | None, int | None, bool]], actual: list[Stream]) -> bool:
+    candidates = [
+        [i for i, stream in enumerate(actual) if stream.attachment_name == name
+         and (mime is None or stream.attachment_mime == mime)
+         and (size is None or stream.attachment_size == size or (allow_unknown_size and stream.attachment_size is None))]
+        for name, mime, size, allow_unknown_size in expected
+    ]
+    by_actual: dict[int, int] = {}
+    by_expected: dict[int, int] = {}
+    for index, choices in enumerate(candidates):
+        # Reassign an overlapping match if another actual attachment also fits it.
+        pending = [(choice, index) for choice in choices]
+        visited: dict[int, int] = {}
+        while pending:
+            choice, owner = pending.pop()
+            if choice in visited:
+                continue
+            visited[choice] = owner
+            previous_owner = by_actual.get(choice)
+            if previous_owner is not None:
+                pending.extend((other, previous_owner) for other in candidates[previous_owner])
+                continue
+            while True:
+                owner = visited[choice]
+                previous_choice = by_expected.get(owner)
+                by_actual[choice] = owner
+                by_expected[owner] = choice
+                if previous_choice is None:
+                    break
+                choice = previous_choice
+            break
+        else:
+            return False
+    return True
 
 
 def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
@@ -32,21 +68,15 @@ def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
             raise ExecutionError(f"output track {i} default flag mismatch")
         if choice.forced is not None and choice.forced != out.disposition.forced:
             raise ExecutionError(f"output track {i} forced flag mismatch")
-    count = sum(t.kind == StreamKind.ATTACHMENT for t in job.tracks) + len(job.attachments)
-    actual_attachments = [s for s in result.streams if s.kind == StreamKind.ATTACHMENT or s.disposition.attached_pic]
-    if count != len(actual_attachments):
-        raise ExecutionError("output attachment count differs from approved selection")
-    for attachment in job.attachments:
-        if not any(s.attachment_name == attachment.name and s.attachment_mime == attachment.mime_type
-                   and (s.attachment_size is None or s.attachment_size == attachment.source.size) for s in actual_attachments):
-            raise ExecutionError("external attachment metadata mismatch")
+    attachments = [(a.name, a.mime_type, a.source.size, True) for a in job.attachments]
     for choice in (t for t in job.tracks if t.kind == StreamKind.ATTACHMENT):
         source = streams[(choice.source_path, choice.stream_index)]
-        if not any(s.attachment_name == source.attachment_name
-                   and (source.attachment_mime is None or s.attachment_mime == source.attachment_mime)
-                   and (source.attachment_size is None or s.attachment_size == source.attachment_size)
-                   for s in actual_attachments):
-            raise ExecutionError("embedded attachment metadata mismatch")
+        attachments.append((source.attachment_name, source.attachment_mime, source.attachment_size, False))
+    actual_attachments = [s for s in result.streams if s.kind == StreamKind.ATTACHMENT or s.disposition.attached_pic]
+    if len(attachments) != len(actual_attachments):
+        raise ExecutionError("output attachment count differs from approved selection")
+    if not _attachments_match(attachments, actual_attachments):
+        raise ExecutionError("output attachment metadata differs from approved selection")
     metadata = dict(result.format_tags)
     aliases = {"PART_NUMBER": "TRACK", "TOTAL_PARTS": "TRACKTOTAL"}
     for item in job.tags:

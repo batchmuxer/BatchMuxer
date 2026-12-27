@@ -73,3 +73,10 @@ The revised backend milestone order follows the dependencies in the frontend pla
 - FFprobe emitted an Opus packet-header diagnostic on both series outputs. FFmpeg decoded both audio streams with `-xerror` and returned `0`. Preserve this as an open compatibility diagnostic.
 - Fixed AC-3/E-AC-3 matching with exact codec names and codec-ID variants. Folder-based inspection now excludes standalone fonts and chapter/tag documents from probing. Explicit paths of these types return instructions to configure them separately. Also fixed an HTTP `500` path caused by non-ASCII authorization input so bad credentials return `401`.
 - Regression run for these changes: **123 passed, 65 subtests passed, 3 deselected, 0 failures** in 8.51 seconds. Separately staged exact plans cover the three remaining tests that write mux outputs.
+
+## Follow-up validation and authorized browsing
+
+- The real movie and audio-with-test-double tests passed after exact approval. The first real series run exposed a codec-name regression from stricter matching. MKVMerge reported `SubRip/SRT` with no codec ID for loose SRT files. Added the exact alias and a real-tool identification regression. The separately approved fresh series test then passed.
+- Attachment validation now assigns each output attachment to at most one planned attachment, including when embedded and standalone filenames overlap. A populated SQLite revision `0001` database upgraded to `0002` with its approved plan, queued job, and destination reservation intact.
+- The authorized directory browser supports selecting media paths without uploads. Session inspection accepts a recursive scan setting in the API and CLI. Tests cover pagination, folder-only selection, authorization, and skipping links.
+- The expanded non-mux suite reported **127 passed, 3 deselected, 65 subtests passed, 0 failures**. The three mux-writing tests passed separately with approval after the SRT correction. The first directory-browser test run emitted a Starlette test-client deprecation warning. Replacing the client with the existing HTTPX ASGI transport removed it in the focused run of **24 passed, 2 deselected, 7 subtests passed**.

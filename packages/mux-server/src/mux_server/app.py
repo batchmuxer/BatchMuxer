@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import hmac
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
@@ -38,6 +39,18 @@ class LocalRequest(Contract):
     recursive: bool = True
 
 
+class MediaEntry(Contract):
+    path: Path
+    kind: Literal["directory", "file"]
+
+
+class MediaListing(Contract):
+    path: Path | None
+    parent: Path | None
+    entries: tuple[MediaEntry, ...]
+    next_offset: int | None = None
+
+
 class ArchiveRequest(Contract):
     path: Path
     workspace: Path
@@ -58,6 +71,7 @@ class SessionRequest(Contract):
     name: str
     kind: SessionKind
     paths: tuple[Path, ...] = Field(min_length=1)
+    recursive: bool = True
     options: MatchOptions = Field(default_factory=MatchOptions)
 
 
@@ -192,6 +206,35 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def tools():
         return discover_tools()
 
+    @app.get("/api/files", dependencies=auth)
+    def files(path: Path | None = None, directories_only: bool = False,
+              offset: Annotated[int, Query(ge=0)] = 0,
+              limit: Annotated[int, Query(ge=1, le=250)] = 100) -> MediaListing:
+        root_guard = guard()
+        parent = None
+        if path is None:
+            entries = [MediaEntry(path=p, kind="directory") for p in set(root_guard.roots)]
+        else:
+            path = root_guard.path(path)
+            if not path.is_dir():
+                raise StoreError("select an existing media directory")
+            if path not in root_guard.roots:
+                parent = root_guard.path(path.parent)
+            entries = []
+            with os.scandir(path) as children:
+                for entry in children:
+                    child = Path(entry.path)
+                    if entry.is_symlink() or child.is_junction():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        entries.append(MediaEntry(path=child, kind="directory"))
+                    elif not directories_only and entry.is_file(follow_symlinks=False):
+                        entries.append(MediaEntry(path=child, kind="file"))
+        entries.sort(key=lambda entry: (entry.kind, str(entry.path).casefold(), str(entry.path)))
+        end = offset + limit
+        return MediaListing(path=path, parent=parent, entries=tuple(entries[offset:end]),
+                            next_offset=end if end < len(entries) else None)
+
     @app.post("/api/acquire/local", dependencies=auth)
     def local(request: LocalRequest):
         return acquire_local([guard().path(p) for p in request.paths], recursive=request.recursive)
@@ -217,7 +260,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         for option in (*request.options.assignments, *request.options.primaries):
             guard().path(option.source_path)
         report = inspect_session([guard().path(p) for p in request.paths], name=request.name,
-                                 kind=request.kind, options=request.options)
+                                 kind=request.kind, options=request.options, recursive=request.recursive)
         return store().save_inspection(check_inspection(report))
 
     @app.get("/api/sessions/{identifier}", dependencies=auth)

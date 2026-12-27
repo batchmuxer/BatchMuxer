@@ -43,8 +43,9 @@ _CODEC_ALIASES = {
     "mp3": ("a_mpeg/l3", "mp3", "mpeg-1 layer iii"), "mp2": ("a_mpeg/l2", "mp2", "mpeg-1 layer ii"),
     "dts": ("a_dts", "dts"), "truehd": ("a_truehd", "truehd"),
     "alac": ("a_alac", "alac"), "mlp": ("a_mlp", "mlp"),
-    "subrip": ("s_text/utf8", "subrip", "srt", "textst"),
-    "ass": ("s_text/ass", "ass"), "ssa": ("s_text/ssa", "ssa"),
+    "subrip": ("s_text/utf8", "subrip", "srt", "subrip/srt", "textst"),
+    "ass": ("s_text/ass", "ass", "substationalpha (ass)"),
+    "ssa": ("s_text/ssa", "ssa", "substationalpha (ssa)"),
     "hdmv_pgs_subtitle": ("s_hdmv/pgs", "pgs"), "dvd_subtitle": ("s_vobsub", "vobsub"),
     "webvtt": ("s_text/webvtt", "webvtt"), "mov_text": ("s_text/utf8", "timed text"),
 }

@@ -12,7 +12,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import URL, create_engine
 
+from mux_core import migrations
 from mux_core.errors import StoreError
 from mux_core.execution import JobResult, Progress
 from mux_core.models import MediaAsset, MuxPlan, OutputJob, SourceSnapshot, Stream, TrackChoice
@@ -49,6 +53,42 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(),"0002")
         finally:
             other.close()
+
+    def test_upgrade_existing_revision_one_queue(self):
+        path = self.root / "old.sqlite"
+        engine = create_engine(URL.create("sqlite", database=str(path)))
+        config = Config()
+        config.set_main_option("script_location", str(Path(migrations.__file__).parent))
+        timestamp = datetime.now(UTC).isoformat()
+        run_id = uuid4()
+        job = self.plan.jobs[0]
+        try:
+            with engine.begin() as conn:
+                config.attributes["connection"] = conn
+                command.upgrade(config, "0001")
+                stored = self.approved()
+                conn.exec_driver_sql("INSERT INTO plans VALUES (?, ?, ?, ?, ?, ?)",
+                    (str(self.plan.id), str(self.plan.session_id), stored.digest, self.plan.model_dump_json(),
+                     stored.approval.model_dump_json(), timestamp))
+                conn.exec_driver_sql("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (str(run_id), str(self.plan.id), str(job.id), str(job.output_path), "queued", "queued", 0,
+                     "Waiting", False, timestamp, timestamp, None, None))
+        finally:
+            engine.dispose()
+
+        reopened = Store(path)
+        try:
+            self.assertEqual(reopened.get_plan(self.plan.id).approval, stored.approval)
+            claimed = reopened.claim()
+            self.assertEqual(claimed.id, run_id)
+            self.assertEqual(claimed.state, "running")
+            with reopened.engine.connect() as conn:
+                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0002")
+                self.assertIn("uq_active_output", {
+                    row.name for row in conn.exec_driver_sql("PRAGMA index_list('jobs')")
+                })
+        finally:
+            reopened.close()
 
     def test_unapproved_and_wrong_digest_reject(self):
         self.store.save_plan(self.plan)
@@ -108,6 +148,37 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(result.error,"simulated tool failure")
         finally:
             scheduler.stop()
+
+
+def test_media_browser_lists_only_authorized_regular_entries(tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    subdir = media / "Series"
+    subdir.mkdir()
+    source = media / "Movie.mkv"
+    source.write_bytes(b"fixture")
+    (media / "link").symlink_to(tmp_path, target_is_directory=True)
+    token = "test-token-long-enough"
+    headers = {"Authorization": f"Bearer {token}"}
+    async def verify():
+        app = create_app(Settings(token=token, roots=(media,), data_dir=tmp_path / "state"))
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                assert (await client.get("/api/files")).status_code == 401
+                assert (await client.get("/api/files", headers=headers)).json()["entries"] == [{"path": str(media), "kind": "directory"}]
+                first = (await client.get("/api/files", params={"path": str(media), "limit": 1}, headers=headers)).json()
+                assert first["entries"] == [{"path": str(subdir), "kind": "directory"}]
+                assert first["parent"] is None and first["next_offset"] == 1
+                second = (await client.get("/api/files", params={"path": str(media), "offset": 1}, headers=headers)).json()
+                assert second["entries"] == [{"path": str(source), "kind": "file"}]
+                assert second["next_offset"] is None
+                folders = await client.get("/api/files", params={"path": str(media), "directories_only": True}, headers=headers)
+                assert folders.json()["entries"] == first["entries"]
+                assert (await client.get("/api/files", params={"path": str(subdir)}, headers=headers)).json()["parent"] == str(media)
+                for path in (tmp_path, media / "link", source):
+                    assert (await client.get("/api/files", params={"path": str(path)}, headers=headers)).status_code == 400
+
+    asyncio.run(verify())
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"media tools unavailable")

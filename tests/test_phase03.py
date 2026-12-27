@@ -136,6 +136,26 @@ class MappingTests(Fixture):
         self.assertEqual(result.state,"cancelled")
         self.assertFalse(plan.jobs[0].output_path.exists())
 
+    def test_output_attachment_matches_are_unique(self):
+        asset = self.asset()
+        base = self.make_plan(asset)
+        attachment = Stream(index=12, kind="attachment", attachment_name="notes.txt")
+        asset = MediaAsset(source=asset.source, streams=(*asset.streams, attachment))
+        external = ExternalAttachment(source=asset.source, name="notes.txt", mime_type="text/plain")
+        original = base.jobs[0]
+        job = OutputJob(output_path=original.output_path,
+                        tracks=(*original.tracks, TrackChoice(source_path=asset.source.path, stream_index=12, kind="attachment")),
+                        attachments=(external,))
+        plan = MuxPlan(session_id=base.session_id, assets=(asset,), jobs=(job,))
+        notes = Stream(index=7, kind="attachment", attachment_name="notes.txt", attachment_mime="text/plain")
+
+        def output(other):
+            return MediaAsset(source=asset.source, container="matroska,webm", streams=(*asset.streams[:2], notes, other))
+
+        validate_output(plan, job, output(Stream(index=9, kind="attachment", attachment_name="notes.txt")))
+        with self.assertRaisesRegex(ExecutionError, "attachment metadata"):
+            validate_output(plan, job, output(Stream(index=9, kind="attachment", attachment_name="wrong.txt")))
+
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"media executables unavailable")
 class RealMediaTests(Fixture):
@@ -189,6 +209,15 @@ class RealMediaTests(Fixture):
         ids = {track.codec_id: track.id for track in info.tracks}
         for stream, codec_id in zip(asset.streams, ("A_AC3", "A_EAC3"), strict=True):
             self.assertEqual(translate_stream(asset, stream.index, info), ids[codec_id])
+
+    @unittest.skipUnless(shutil.which("mkvmerge"), "MKVMerge executable unavailable")
+    def test_identify_standalone_subrip_without_matroska_codec_id(self):
+        path = self.root / "captions.srt"
+        path.write_text("1\n00:00:00,000 --> 00:00:00,500\nSynthetic subtitle\n", encoding="utf-8")
+        stream, = probe(path).streams
+        info = identify(path, executable=shutil.which("mkvmerge"))
+        track, = info.tracks
+        self.assertEqual(translate_stream(probe(path), stream.index, info), track.id)
 
     def test_real_audio_encode_and_mock_final_mux(self):
         source = self.synthetic()
