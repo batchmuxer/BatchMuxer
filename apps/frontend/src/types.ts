@@ -16,6 +16,20 @@ export type Job = {id: string; plan_id: string; output_job_id: string; output_pa
 export type Tool = {name: string; executable: string|null; available: boolean};
 export type Config = {roots: string[]; workers: number; allow_network: boolean};
 export type Acquisition = {method: string; files: Snapshot[]; staging_path: string|null; warnings: Issue[]};
+export type AcquisitionJob = {
+  id: string;
+  kind: 'archive' | 'url';
+  label: string;
+  workspace: string;
+  state: Job['state'];
+  stage: string;
+  completed_bytes: number;
+  total_bytes: number | null;
+  cancel_requested: boolean;
+  result: Acquisition | null;
+  download: Acquisition | null;
+  error: string | null;
+};
 export type Metadata = {title: {title: string; year?: number|null; synopsis?: string|null; tvmaze_id?: number|null}; episodes?: {episode: Episode; title: string; synopsis?: string|null; airdate?: string|null}[]};
 export type SourceGroup = {
   id?: string;

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import shutil
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile
 
 import httpx
 from alembic import command
@@ -51,7 +53,7 @@ class StoreTests(unittest.TestCase):
         try:
             self.assertEqual(other.get_plan(self.plan.id),saved)
             with other.engine.connect() as conn:
-                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(),"0003")
+                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(),"0004")
         finally:
             other.close()
 
@@ -84,7 +86,7 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(claimed.id, run_id)
             self.assertEqual(claimed.state, "running")
             with reopened.engine.connect() as conn:
-                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0003")
+                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0004")
                 self.assertIn("uq_active_output", {
                     row.name for row in conn.exec_driver_sql("PRAGMA index_list('jobs')")
                 })
@@ -205,6 +207,99 @@ def test_media_browser_lists_only_authorized_regular_entries(tmp_path):
                     assert (await client.get("/api/files", params={"path": str(path)}, headers=headers)).status_code == 400
 
     asyncio.run(verify())
+
+
+@unittest.skipUnless(shutil.which("aria2c") and any(shutil.which(tool) for tool in ("7z", "7zz", "7za")),
+                     "Aria2 and 7-Zip required")
+def test_background_download_extract_and_running_cancellation(tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    archive = tmp_path / "fixture.zip"
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("notes.srt", "Synthetic companion")
+    payload = archive.read_bytes()
+    started = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/slow"):
+                chunk = b"a" * 65536
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(chunk) * 40))
+                self.end_headers()
+                try:
+                    for _ in range(40):
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                        started.set()
+                        time.sleep(0.1)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    token = "test-token-long-enough"
+    settings = Settings(token=token, roots=(media,), data_dir=tmp_path / "state", allow_network=True)
+
+    async def verify():
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                         headers={"Authorization": f"Bearer {token}"}) as client:
+                async def status(identifier, wanted):
+                    for _ in range(120):
+                        job = (await client.get(f"/api/acquisition-jobs/{identifier}")).json()
+                        if wanted(job):
+                            return job
+                        await asyncio.sleep(0.05)
+                    raise AssertionError(job)
+
+                download = {"url": url + "/fixture.zip?secret=test-parameter", "filename": "fixture.zip",
+                            "workspace": str(media), "backend": "aria2", "extract": True}
+                endpoint = "/api/acquisition-jobs/url"
+                assert (await client.post(endpoint, json=download)).status_code == 400
+                download["allow_network"] = True
+                response = await client.post(endpoint, json=download)
+                assert response.status_code == 202
+                assert "test-parameter" not in response.text
+                successful_id = response.json()["id"]
+                success = await status(successful_id, lambda job: job["state"] not in ("queued", "running"))
+                assert success["state"] == "succeeded", success
+                assert success["download"]["method"] == "aria2" and success["result"]["method"] == "7zip"
+                assert Path(success["result"]["files"][0]["path"]).read_text() == "Synthetic companion"
+
+                response = await client.post(endpoint, json={**download, "url": url + "/slow", "filename": "slow.mkv", "extract": False})
+                running_id = response.json()["id"]
+                await status(running_id, lambda job: started.is_set() and job["completed_bytes"] > 0)
+                cancelled = await client.post(f"/api/acquisition-jobs/{running_id}/cancel")
+                assert cancelled.json()["cancel_requested"]
+                cancelled = await status(running_id, lambda job: job["state"] == "cancelled")
+                assert cancelled["result"] is None
+                assert not list(media.rglob("slow.mkv"))
+        store = Store(settings.data_dir / "batchmuxer.sqlite")
+        try:
+            assert {job.state for job in store.acquisitions()} == {"succeeded", "cancelled"}
+            with store.engine.connect() as conn:
+                assert conn.exec_driver_sql("SELECT specification FROM acquisition_jobs WHERE id = ?", (successful_id,)).scalar() is None
+        finally:
+            store.close()
+
+    try:
+        asyncio.run(verify())
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"media tools unavailable")

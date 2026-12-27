@@ -4,12 +4,16 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 from uuid import UUID
 
-from .errors import StoreError
+from .acquisition import acquire_archive, acquire_url
+from .acquisition_jobs import AcquisitionJob, AcquisitionSpec, ArchiveJobSpec
+from .errors import AcquisitionCancelled, BatchMuxerError, StoreError
 from .execution import execute_job
+from .models import SourceSnapshot
 from .storage import JobRecord, Store
 
 log = logging.getLogger(__name__)
@@ -18,13 +22,17 @@ log = logging.getLogger(__name__)
 class Scheduler:
     def __init__(self, store: Store, artifact_root: str | Path, *, workers: int = 1,
                  timeout: float = 7200, executor: Callable = execute_job,
-                 guard: Callable | None = None):
+                 guard: Callable | None = None, acquisition_guard: Callable[[AcquisitionSpec], None] | None = None,
+                 allow_acquisition_network: bool = False):
         if not 1 <= workers <= 4:
             raise ValueError("workers must be 1–4")
         self.store, self.artifact_root, self.workers = store, Path(artifact_root), workers
         self.timeout, self.executor, self.guard = timeout, executor, guard
+        self.acquisition_guard = acquisition_guard
+        self.allow_acquisition_network = allow_acquisition_network
         self.stop_event = threading.Event()
         self.active: dict[UUID, threading.Event] = {}
+        self.active_acquisitions: dict[UUID, threading.Event] = {}
         self.lock = threading.Lock()
         self.threads: list[threading.Thread] = []
         self.service_lock = None
@@ -58,6 +66,7 @@ class Scheduler:
         self._acquire_service_lock()
         try:
             self.store.recover_interrupted()
+            self.store.recover_acquisitions()
         except Exception:
             self.service_lock.close()
             self.service_lock = None
@@ -69,6 +78,9 @@ class Scheduler:
         monitor = threading.Thread(target=self._monitor, name="batchmuxer-cancellation", daemon=True)
         self.threads.append(monitor)
         monitor.start()
+        acquisition = threading.Thread(target=self._acquisition_worker, name="batchmuxer-acquisition", daemon=True)
+        self.threads.append(acquisition)
+        acquisition.start()
 
     def _monitor(self) -> None:
         while not self.stop_event.wait(0.2):
@@ -121,10 +133,88 @@ class Scheduler:
                 self.active[identifier].set()
         return job
 
+    def _acquisition_worker(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                claimed = self.store.claim_acquisition()
+            except Exception:
+                log.exception("Failed to claim acquisition")
+                self.stop_event.wait(0.5)
+                continue
+            if claimed is None:
+                self.stop_event.wait(0.2)
+                continue
+            job, specification = claimed
+            event = threading.Event()
+            with self.lock:
+                self.active_acquisitions[job.id] = event
+            try:
+                if self.stop_event.is_set() or self.store.get_acquisition(job.id).cancel_requested:
+                    event.set()
+                self._run_acquisition(job, specification, event)
+            except Exception:
+                log.exception("Failed to record acquisition result")
+            finally:
+                with self.lock:
+                    self.active_acquisitions.pop(job.id, None)
+
+    def _run_acquisition(self, job: AcquisitionJob, specification: AcquisitionSpec, event: threading.Event) -> None:
+        download = None
+        stage = "starting"
+        last_update = 0.0
+
+        def start(next_stage: str) -> None:
+            nonlocal stage, last_update
+            stage = next_stage
+            last_update = 0.0
+            self.store.progress_acquisition(job.id, stage, 0, None)
+
+        def progress(count: int, total: int | None) -> None:
+            nonlocal last_update
+            now = time.monotonic()
+            if now - last_update >= 0.25:
+                self.store.progress_acquisition(job.id, stage, count, total)
+                last_update = now
+
+        try:
+            if event.is_set():
+                raise AcquisitionCancelled("acquisition cancelled")
+            if self.acquisition_guard:
+                self.acquisition_guard(specification)
+            options = {"workspace": specification.workspace, "limits": specification.limits,
+                       "cancel": event, "progress": progress}
+            if isinstance(specification, ArchiveJobSpec):
+                if SourceSnapshot.from_path(specification.archive.path) != specification.archive:
+                    raise StoreError("archive changed while queued")
+                start("extracting")
+                result = acquire_archive(specification.archive.path, backend=specification.backend, **options)
+            else:
+                start("downloading")
+                result = acquire_url(specification.url, filename=specification.filename, backend=specification.backend,
+                                     allow_network=self.allow_acquisition_network and specification.allow_network, **options)
+                if specification.extract:
+                    download = result
+                    start("extracting")
+                    result = acquire_archive(download.files[0].path, **options)
+        except AcquisitionCancelled as exc:
+            self.store.finish_acquisition(job.id, "cancelled", download=download, error=str(exc))
+        except Exception as exc:
+            error = str(exc) if isinstance(exc, BatchMuxerError) else f"acquisition failed ({type(exc).__name__})"
+            self.store.finish_acquisition(job.id, "failed", download=download, error=error)
+        else:
+            self.store.finish_acquisition(job.id, "succeeded", result=result, download=download)
+
+    def cancel_acquisition(self, identifier: UUID) -> AcquisitionJob:
+        job = self.store.cancel_acquisition(identifier)
+        with self.lock:
+            if identifier in self.active_acquisitions:
+                self.active_acquisitions[identifier].set()
+        return job
+
     def stop(self) -> None:
         self.stop_event.set()
         with self.lock:
-            for event in self.active.values():
+            for event in (*self.active.values(), *self.active_acquisitions.values()):
                 event.set()
         for thread in self.threads:
             thread.join(timeout=40)

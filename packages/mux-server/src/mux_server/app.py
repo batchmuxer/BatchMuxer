@@ -15,6 +15,7 @@ from pydantic import Field, ValidationError
 
 from mux_core import __version__
 from mux_core.acquisition import AcquisitionLimits, acquire_archive, acquire_local, acquire_url
+from mux_core.acquisition_jobs import AcquisitionJob, AcquisitionSpec, ArchiveJobSpec, URLJobSpec
 from mux_core.backends import discover_tools
 from mux_core.drafts import DraftAttachment, DraftSettings, SessionDraft, draft_inventory
 from mux_core.errors import BatchMuxerError, DraftConflict, StoreError
@@ -66,6 +67,10 @@ class URLRequest(Contract):
     backend: str = "auto"
     allow_network: bool = False
     limits: AcquisitionLimits = Field(default_factory=AcquisitionLimits)
+
+
+class BackgroundURLRequest(URLRequest):
+    extract: bool = False
 
 
 class SessionRequest(Contract):
@@ -139,9 +144,17 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
                 if len(settings.token) < 16:
                     raise StoreError("BATCHMUXER_TOKEN must be at least 16 characters")
                 guard = RootGuard(settings)
+                guard.data.mkdir(parents=True, exist_ok=True, mode=0o700)
                 store = Store(guard.data / "batchmuxer.sqlite")
                 kwargs = {"executor": worker_executor} if worker_executor is not None else {}
-                scheduler = Scheduler(store, guard.data / "artifacts", workers=settings.workers, guard=guard.plan, **kwargs)
+
+                def acquisition_paths(specification: AcquisitionSpec) -> None:
+                    guard.path(specification.workspace)
+                    if isinstance(specification, ArchiveJobSpec):
+                        guard.path(specification.archive.path)
+
+                scheduler = Scheduler(store, guard.data / "artifacts", workers=settings.workers, guard=guard.plan,
+                                      acquisition_guard=acquisition_paths, allow_acquisition_network=settings.allow_network, **kwargs)
                 app.state.store, app.state.guard, app.state.scheduler = store, guard, scheduler
                 scheduler.start()
             yield
@@ -290,6 +303,33 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
             raise StoreError("network acquisition disabled or not explicitly authorized")
         return acquire_url(request.url, filename=request.filename, workspace=guard().path(request.workspace),
                            backend=request.backend, limits=request.limits, allow_network=True)
+
+    @app.post("/api/acquisition-jobs/archive", dependencies=auth, status_code=202)
+    def enqueue_archive(request: ArchiveRequest) -> AcquisitionJob:
+        return store().enqueue_acquisition(ArchiveJobSpec(kind="archive", workspace=guard().path(request.workspace),
+            archive=SourceSnapshot.from_path(guard().path(request.path)), backend=request.backend, limits=request.limits))
+
+    @app.post("/api/acquisition-jobs/url", dependencies=auth, status_code=202)
+    def enqueue_url(request: BackgroundURLRequest) -> AcquisitionJob:
+        if not settings.allow_network or not request.allow_network:
+            raise StoreError("network acquisition disabled or not explicitly authorized")
+        return store().enqueue_acquisition(URLJobSpec(kind="url", **request.model_dump(exclude={"workspace"}),
+                                                      workspace=guard().path(request.workspace)))
+
+    @app.get("/api/acquisition-jobs", dependencies=auth)
+    def acquisition_jobs() -> tuple[AcquisitionJob, ...]:
+        return tuple(job for job in store().acquisitions() if visible(job.workspace, guard().path))
+
+    @app.get("/api/acquisition-jobs/{identifier}", dependencies=auth)
+    def acquisition_job(identifier: UUID) -> AcquisitionJob:
+        job = store().get_acquisition(identifier)
+        guard().path(job.workspace)
+        return job
+
+    @app.post("/api/acquisition-jobs/{identifier}/cancel", dependencies=auth)
+    def cancel_acquisition(identifier: UUID) -> AcquisitionJob:
+        acquisition_job(identifier)
+        return app.state.scheduler.cancel_acquisition(identifier)
 
     @app.get("/api/sessions", dependencies=auth)
     def sessions():

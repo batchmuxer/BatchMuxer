@@ -14,6 +14,10 @@ class AcquisitionError(BatchMuxerError):
     """An acquisition failed or violated a staging safety constraint."""
 
 
+class AcquisitionCancelled(AcquisitionError):
+    """An acquisition was cancelled before its staging result was returned."""
+
+
 class MatchingError(BatchMuxerError):
     """A session or manual matching request is inconsistent."""
 

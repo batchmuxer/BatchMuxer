@@ -16,6 +16,7 @@ import urllib.request
 import zipfile
 import zlib
 from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -24,11 +25,12 @@ from pydantic import Field, model_validator
 
 from .backends import run_tool
 from .discovery import ScanWarning, scan
-from .errors import AcquisitionError, BackendError
+from .errors import AcquisitionCancelled, AcquisitionError, BackendError
 from .models import Contract, SourceSnapshot
 
 ArchiveBackend = Literal["auto", "7zip", "zip"]
 URLBackend = Literal["auto", "aria2", "http"]
+TransferProgress = Callable[[int, int | None], None]
 _CHUNK = 128 * 1024
 _RESERVED = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", re.I)
 
@@ -89,7 +91,9 @@ def _portable_key(parts: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(unicodedata.normalize("NFC", p).casefold() for p in parts)
 
 
-def _remaining(deadline: float) -> float:
+def _remaining(deadline: float, cancel: threading.Event | None = None) -> float:
+    if cancel is not None and cancel.is_set():
+        raise AcquisitionCancelled("acquisition cancelled")
     seconds = deadline - time.monotonic()
     if seconds <= 0:
         raise AcquisitionError("acquisition timed out")
@@ -150,10 +154,11 @@ def _validate_members(members: list[_Member], limits: AcquisitionLimits) -> None
 
 
 def _copy_bounded(source: BinaryIO, target: BinaryIO, *, size_limit: int, deadline: float,
-                  expected: int | None = None) -> int:
+                  expected: int | None = None, cancel: threading.Event | None = None,
+                  progress: TransferProgress | None = None) -> int:
     count = 0
     while True:
-        _remaining(deadline)
+        _remaining(deadline, cancel)
         chunk = source.read(min(_CHUNK, size_limit - count + 1))
         if not chunk:
             break
@@ -161,12 +166,15 @@ def _copy_bounded(source: BinaryIO, target: BinaryIO, *, size_limit: int, deadli
         if count > size_limit:
             raise AcquisitionError("acquisition exceeds byte limit")
         target.write(chunk)
+        if progress:
+            progress(count, expected)
     if expected is not None and count != expected:
         raise AcquisitionError("acquired data size differs from declared size")
     return count
 
 
-def _zip_extract(archive: Path, stage: Path, limits: AcquisitionLimits, deadline: float) -> list[Path]:
+def _zip_extract(archive: Path, stage: Path, limits: AcquisitionLimits, deadline: float,
+                 cancel: threading.Event | None, progress: TransferProgress | None) -> list[Path]:
     with zipfile.ZipFile(archive) as bundle:
         infos = bundle.infolist()
         members = []
@@ -186,14 +194,24 @@ def _zip_extract(archive: Path, stage: Path, limits: AcquisitionLimits, deadline
                                    info.file_size, directory))
         _validate_members(members, limits)
         paths = []
+        transferred = 0
+        total = sum(member.size for member in members)
+
+        def report(count: int, _expected: int | None) -> None:
+            if progress:
+                progress(transferred + count, total)
+
         for member, info in zip(members, infos, strict=True):
+            _remaining(deadline, cancel)
             destination = stage.joinpath(*member.parts)
             if member.directory:
                 destination.mkdir(parents=True, exist_ok=True)
                 continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             with bundle.open(info) as src, destination.open("xb") as dst:
-                _copy_bounded(src, dst, size_limit=member.size, expected=member.size, deadline=deadline)
+                _copy_bounded(src, dst, size_limit=member.size, expected=member.size, deadline=deadline,
+                              cancel=cancel, progress=report)
+            transferred += member.size
             paths.append(destination)
         return paths
 
@@ -232,7 +250,8 @@ def _seven_members(listing: str, limits: AcquisitionLimits) -> list[_Member]:
     return members
 
 
-def _stream_tool(args: list[str], target: BinaryIO, *, size: int, deadline: float) -> None:
+def _stream_tool(args: list[str], target: BinaryIO, *, size: int, deadline: float,
+                 cancel: threading.Event | None = None, progress: TransferProgress | None = None) -> None:
     """Allow only bounded binary stdout; the extractor never chooses a disk path."""
     failure: list[Exception] = []
     with tempfile.TemporaryFile() as stderr:
@@ -241,7 +260,8 @@ def _stream_tool(args: list[str], target: BinaryIO, *, size: int, deadline: floa
 
             def reader() -> None:
                 try:
-                    _copy_bounded(process.stdout, target, size_limit=size, expected=size, deadline=deadline)
+                    _copy_bounded(process.stdout, target, size_limit=size, expected=size, deadline=deadline,
+                                  cancel=cancel, progress=progress)
                 except Exception as exc:
                     failure.append(exc)
                     if process.poll() is None:
@@ -250,24 +270,37 @@ def _stream_tool(args: list[str], target: BinaryIO, *, size: int, deadline: floa
             worker = threading.Thread(target=reader, daemon=True)
             worker.start()
             try:
-                process.wait(timeout=_remaining(deadline))
-            except (subprocess.TimeoutExpired, AcquisitionError) as exc:
-                process.kill()
-                process.wait()
+                while process.poll() is None:
+                    try:
+                        process.wait(timeout=min(0.1, _remaining(deadline, cancel)))
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
                 worker.join()
-                raise AcquisitionError("archive extraction timed out") from exc
-            worker.join()
+            _remaining(deadline, cancel)
             if failure:
                 raise AcquisitionError(f"archive extraction failed: {failure[0]}") from failure[0]
             if process.returncode:
                 raise AcquisitionError(f"7-Zip extraction failed (exit {process.returncode})")
 
 
-def _seven_extract(archive: Path, stage: Path, limits: AcquisitionLimits, deadline: float, executable: str) -> list[Path]:
-    listing = run_tool([executable, "l", "-slt", "-ba", "-sccUTF-8", "--", str(archive)], timeout=_remaining(deadline))
+def _seven_extract(archive: Path, stage: Path, limits: AcquisitionLimits, deadline: float, executable: str,
+                   cancel: threading.Event | None, progress: TransferProgress | None) -> list[Path]:
+    listing = run_tool([executable, "l", "-slt", "-ba", "-sccUTF-8", "--", str(archive)], timeout=_remaining(deadline, cancel))
     members = _seven_members(listing, limits)
     paths = []
+    transferred = 0
+    total = sum(member.size for member in members)
+
+    def report(count: int, _expected: int | None) -> None:
+        if progress:
+            progress(transferred + count, total)
+
     for member in members:
+        _remaining(deadline, cancel)
         destination = stage.joinpath(*member.parts)
         if member.directory:
             destination.mkdir(parents=True, exist_ok=True)
@@ -275,7 +308,9 @@ def _seven_extract(archive: Path, stage: Path, limits: AcquisitionLimits, deadli
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("xb") as target:
             _stream_tool([executable, "x", "-so", "-spd", "-y", "-bb0", "-sccUTF-8",
-                          "--", str(archive), member.original], target, size=member.size, deadline=deadline)
+                          "--", str(archive), member.original], target, size=member.size, deadline=deadline,
+                         cancel=cancel, progress=report)
+        transferred += member.size
         paths.append(destination)
     return paths
 
@@ -285,10 +320,12 @@ def _snapshots(paths: list[Path]) -> tuple[SourceSnapshot, ...]:
 
 
 def acquire_archive(path: str | Path, *, workspace: str | Path, backend: ArchiveBackend = "auto",
-                    limits: AcquisitionLimits | None = None) -> AcquisitionResult:
+                    limits: AcquisitionLimits | None = None, cancel: threading.Event | None = None,
+                    progress: TransferProgress | None = None) -> AcquisitionResult:
     limits = limits or AcquisitionLimits()
     deadline = time.monotonic() + limits.timeout
     try:
+        _remaining(deadline, cancel)
         source = SourceSnapshot.from_path(path)
         if source.path.suffix.lower() not in (".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz"):
             raise AcquisitionError("unsupported archive extension")
@@ -305,8 +342,9 @@ def acquire_archive(path: str | Path, *, workspace: str | Path, backend: Archive
         if actual == "zip" and source.path.suffix.lower() != ".zip":
             raise AcquisitionError("native ZIP backend only supports .zip")
         with _staging(workspace) as stage:
-            paths = (_seven_extract(source.path, stage, limits, deadline, executable) if executable
-                     else _zip_extract(source.path, stage, limits, deadline))
+            paths = (_seven_extract(source.path, stage, limits, deadline, executable, cancel, progress) if executable
+                     else _zip_extract(source.path, stage, limits, deadline, cancel, progress))
+            _remaining(deadline, cancel)
             if SourceSnapshot.from_path(source.path) != source:
                 raise AcquisitionError("archive changed during acquisition")
             return AcquisitionResult(method=actual, files=_snapshots(paths), staging_path=stage)
@@ -335,10 +373,11 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _http_download(url: str, path: Path, *, limit: int, deadline: float) -> None:
+def _http_download(url: str, path: Path, *, limit: int, deadline: float,
+                   cancel: threading.Event | None = None, progress: TransferProgress | None = None) -> None:
     opener = urllib.request.build_opener(_Redirect())
     request = urllib.request.Request(url, headers={"User-Agent": "BatchMuxer/0.1", "Accept-Encoding": "identity"})
-    with opener.open(request, timeout=min(30, _remaining(deadline))) as response:
+    with opener.open(request, timeout=min(30, _remaining(deadline, cancel))) as response:
         _validate_url(response.geturl())
         if response.status != 200:
             raise AcquisitionError("download requires a complete HTTP 200 response")
@@ -352,7 +391,8 @@ def _http_download(url: str, path: Path, *, limit: int, deadline: float) -> None
         if expected is not None and not 0 <= expected <= limit:
             raise AcquisitionError("HTTP response exceeds byte limit")
         with path.open("xb") as target:
-            _copy_bounded(response, target, size_limit=limit, deadline=deadline, expected=expected)
+            _copy_bounded(response, target, size_limit=limit, deadline=deadline, expected=expected,
+                          cancel=cancel, progress=progress)
 
 
 def _aria_args(executable: str, url: str, path: Path) -> list[str]:
@@ -364,7 +404,8 @@ def _aria_args(executable: str, url: str, path: Path) -> list[str]:
             f"--dir={path.parent}", f"--out={path.name}", "--", url]
 
 
-def _aria_download(executable: str, url: str, path: Path, *, limit: int, deadline: float) -> None:
+def _aria_download(executable: str, url: str, path: Path, *, limit: int, deadline: float,
+                   cancel: threading.Event | None = None, progress: TransferProgress | None = None) -> None:
     control = path.with_name(path.name + ".aria2")
     with subprocess.Popen(_aria_args(executable, url, path), shell=False, stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
@@ -373,11 +414,15 @@ def _aria_download(executable: str, url: str, path: Path, *, limit: int, deadlin
                 for item in path.parent.iterdir():
                     if item not in (path, control) or _link(item) or not item.is_file():
                         raise AcquisitionError("Aria2 created an unexpected output")
-                    if item == path and item.stat().st_size > limit:
-                        raise AcquisitionError("download exceeds byte limit")
+                    if item == path:
+                        count = item.stat().st_size
+                        if count > limit:
+                            raise AcquisitionError("download exceeds byte limit")
+                        if progress:
+                            progress(count, None)
                 if process.poll() is not None:
                     break
-                time.sleep(min(0.1, _remaining(deadline)))
+                time.sleep(min(0.1, _remaining(deadline, cancel)))
             if process.returncode or not path.is_file() or control.exists():
                 raise AcquisitionError(f"Aria2 download did not complete (exit {process.returncode})")
             if path.stat().st_size > limit:
@@ -389,7 +434,8 @@ def _aria_download(executable: str, url: str, path: Path, *, limit: int, deadlin
 
 
 def acquire_url(url: str, *, filename: str, workspace: str | Path, allow_network: bool = False,
-                backend: URLBackend = "auto", limits: AcquisitionLimits | None = None) -> AcquisitionResult:
+                backend: URLBackend = "auto", limits: AcquisitionLimits | None = None,
+                cancel: threading.Event | None = None, progress: TransferProgress | None = None) -> AcquisitionResult:
     if allow_network is not True:
         raise AcquisitionError("explicit network opt-in is required")
     _validate_url(url)
@@ -404,12 +450,14 @@ def acquire_url(url: str, *, filename: str, workspace: str | Path, allow_network
         raise AcquisitionError("aria2c not found on PATH")
     limit = min(limits.max_bytes, limits.max_file_bytes)
     try:
+        _remaining(deadline, cancel)
         with _staging(workspace) as stage:
             path = stage / filename
             if executable:
-                _aria_download(executable, url, path, limit=limit, deadline=deadline)
+                _aria_download(executable, url, path, limit=limit, deadline=deadline, cancel=cancel, progress=progress)
             else:
-                _http_download(url, path, limit=limit, deadline=deadline)
+                _http_download(url, path, limit=limit, deadline=deadline, cancel=cancel, progress=progress)
+            _remaining(deadline, cancel)
             return AcquisitionResult(method="aria2" if executable else "http", files=_snapshots([path]), staging_path=stage)
     except AcquisitionError:
         raise

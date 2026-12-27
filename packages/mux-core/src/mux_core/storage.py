@@ -1,6 +1,7 @@
 """SQLite persistence and transactional job lifecycle."""
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -8,10 +9,12 @@ from uuid import UUID, uuid4
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, URL, create_engine, event, select, update
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, String, Text, URL, create_engine, event, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
+from .acquisition import AcquisitionResult
+from .acquisition_jobs import ACQUISITION_SPEC, AcquisitionJob, AcquisitionSpec, ArchiveJobSpec
 from .drafts import DraftSettings, SessionDraft
 from .errors import DraftConflict, StoreError
 from .execution import JobResult, Progress
@@ -87,6 +90,25 @@ class JobRow(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
 
+class AcquisitionRow(Base):
+    __tablename__ = "acquisition_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    label: Mapped[str] = mapped_column(Text)
+    workspace: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(20))
+    stage: Mapped[str] = mapped_column(String(20))
+    completed_bytes: Mapped[int] = mapped_column(BigInteger)
+    total_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    specification: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[str | None] = mapped_column(Text)
+    download: Mapped[str | None] = mapped_column(Text)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(40))
+    updated_at: Mapped[str] = mapped_column(String(40))
+
+
 class StoredTemplate(Contract):
     id: UUID
     template: SelectionTemplate
@@ -153,12 +175,28 @@ def _job(row: JobRow) -> JobRecord:
                      result=JobResult.model_validate_json(row.result) if row.result else None, error=row.error)
 
 
+def _acquisition(row: AcquisitionRow | None) -> AcquisitionJob:
+    if row is None:
+        raise StoreError("acquisition job not found")
+    return AcquisitionJob(id=row.id, kind=row.kind, label=row.label, workspace=row.workspace, state=row.state,
+                          stage=row.stage, completed_bytes=row.completed_bytes, total_bytes=row.total_bytes,
+                          created_at=row.created_at, updated_at=row.updated_at, cancel_requested=row.cancel_requested,
+                          error=row.error, result=AcquisitionResult.model_validate_json(row.result) if row.result else None,
+                          download=AcquisitionResult.model_validate_json(row.download) if row.download else None)
+
+
 class Store:
     def __init__(self, path: str | Path):
         self.path = Path(path).expanduser().absolute()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.resolve() != self.path:
             raise StoreError("database path must not be a symlink alias")
+        try:
+            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
         self.engine = create_engine(URL.create("sqlite", database=str(self.path)),
                                     connect_args={"timeout": 15, "check_same_thread": False})
 
@@ -400,3 +438,75 @@ class Store:
                                 .values(state="failed", stage="failed", message="Interrupted by service restart",
                                         error="Worker interrupted; inspect destination before replanning", updated_at=_now()))
             return result.rowcount
+
+    def enqueue_acquisition(self, specification: AcquisitionSpec) -> AcquisitionJob:
+        specification = ACQUISITION_SPEC.validate_json(ACQUISITION_SPEC.dump_json(specification))
+        label = specification.archive.path.name if isinstance(specification, ArchiveJobSpec) else specification.filename
+        with self.sessions.begin() as db:
+            timestamp = _now()
+            row = AcquisitionRow(id=str(uuid4()), kind=specification.kind, label=label, workspace=str(specification.workspace),
+                                 state="queued", stage="queued", completed_bytes=0, total_bytes=None,
+                                 specification=specification.model_dump_json(), cancel_requested=False,
+                                 created_at=timestamp, updated_at=timestamp, result=None, download=None, error=None)
+            db.add(row)
+            return _acquisition(row)
+
+    def acquisitions(self) -> tuple[AcquisitionJob, ...]:
+        with self.sessions() as db:
+            rows = db.scalars(select(AcquisitionRow).order_by(AcquisitionRow.created_at.desc(), AcquisitionRow.id)).all()
+            return tuple(_acquisition(row) for row in rows)
+
+    def get_acquisition(self, identifier: UUID) -> AcquisitionJob:
+        with self.sessions() as db:
+            return _acquisition(db.get(AcquisitionRow, str(identifier)))
+
+    def claim_acquisition(self) -> tuple[AcquisitionJob, AcquisitionSpec] | None:
+        with self.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            row = db.scalar(select(AcquisitionRow).where(AcquisitionRow.state == "queued")
+                            .order_by(AcquisitionRow.created_at, AcquisitionRow.id).limit(1))
+            if row is None:
+                return None
+            if row.specification is None:
+                raise StoreError("queued acquisition is missing its request")
+            row.state, row.stage, row.updated_at = "running", "starting", _now()
+            return _acquisition(row), ACQUISITION_SPEC.validate_json(row.specification)
+
+    def progress_acquisition(self, identifier: UUID, stage: str, count: int, total: int | None) -> None:
+        with self.sessions.begin() as db:
+            db.execute(update(AcquisitionRow).where(AcquisitionRow.id == str(identifier), AcquisitionRow.state == "running")
+                       .values(stage=stage, completed_bytes=count, total_bytes=total, updated_at=_now()))
+
+    def finish_acquisition(self, identifier: UUID, state: Literal["succeeded", "failed", "cancelled"], *,
+                           result: AcquisitionResult | None = None, download: AcquisitionResult | None = None,
+                           error: str | None = None) -> None:
+        with self.sessions.begin() as db:
+            row = db.get(AcquisitionRow, str(identifier))
+            if row is None or row.state != "running":
+                raise StoreError("acquisition job is not running")
+            row.state, row.stage, row.updated_at = state, state, _now()
+            row.specification = None
+            row.result = result.model_dump_json() if result else None
+            row.download = download.model_dump_json() if download else None
+            row.error = error
+            if result:
+                row.completed_bytes = sum(source.size for source in result.files)
+                row.total_bytes = row.completed_bytes
+
+    def cancel_acquisition(self, identifier: UUID) -> AcquisitionJob:
+        with self.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            row = db.get(AcquisitionRow, str(identifier))
+            if row is None:
+                raise StoreError("acquisition job not found")
+            if row.state in ("queued", "running"):
+                row.cancel_requested, row.updated_at = True, _now()
+                if row.state == "queued":
+                    row.state, row.stage, row.specification = "cancelled", "cancelled", None
+            return _acquisition(row)
+
+    def recover_acquisitions(self) -> None:
+        with self.sessions.begin() as db:
+            db.execute(update(AcquisitionRow).where(AcquisitionRow.state == "running")
+                       .values(state="failed", stage="failed", specification=None, updated_at=_now(),
+                               error="Acquisition interrupted by service restart; inspect staging separately"))

@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import type { FormEvent, ReactNode } from 'react';
 import { Api, exportJson } from './api';
 import { basename, episodeLabel, sizeLabel } from './types';
-import type { Acquisition, Choice, Config, DraftSettings, Group, Inspection, Issue, Job, Kind, Metadata, Preview, SessionDraft, StoredPlan, Stream, Template, Tool } from './types';
+import type { AcquisitionJob, Choice, Config, DraftSettings, Group, Inspection, Issue, Job, Kind, Metadata, Preview, SessionDraft, SourceGroup, StoredPlan, Stream, Template, Tool } from './types';
+import { AcquisitionJobs } from './AcquisitionJobs';
 import { ServerBrowser } from './ServerBrowser';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import type { View } from './WorkspaceFrame';
@@ -39,7 +40,10 @@ export function App() {
   const [view,setView]=useState<View>('home'), [busy,setBusy]=useState(''), [error,setError]=useState(''), [notice,setNotice]=useState('');
   const [session,setSession]=useState<Inspection|null>(null), [template,setTemplate]=useState<Template|null>(null), [preview,setPreview]=useState<Preview|null>(null), [plan,setPlan]=useState<StoredPlan|null>(null);
   const [name,setName]=useState(''), [kind,setKind]=useState<Kind>('series'), [paths,setPaths]=useState(''), [matchOptions,setMatchOptions]=useState('');
-  const [acqMode,setAcqMode]=useState<'archive'|'url'>('archive'), [acqSource,setAcqSource]=useState(''), [workspace,setWorkspace]=useState(''), [filename,setFilename]=useState(''), [networkConsent,setNetworkConsent]=useState(false), [acquisition,setAcquisition]=useState<Acquisition|null>(null);
+  const [acqMode,setAcqMode]=useState<'archive'|'url'>('archive'), [acqSource,setAcqSource]=useState(''), [workspace,setWorkspace]=useState(''), [filename,setFilename]=useState(''), [networkConsent,setNetworkConsent]=useState(false);
+  const [extractDownload, setExtractDownload] = useState(false);
+  const [acquisitionJobs, setAcquisitionJobs] = useState<AcquisitionJob[]>([]);
+  const [stagedSources, setStagedSources] = useState<SourceGroup[]>([]);
   const [groupIndex,setGroupIndex]=useState(0), [choices,setChoices]=useState<Record<string,Choice>>({}), [templateName,setTemplateName]=useState('Reference tracks'), [importTemplate,setImportTemplate]=useState(''), [overrides,setOverrides]=useState('');
   const [outputDir,setOutputDir]=useState(''), [pattern,setPattern]=useState(''), [metaTitle,setMetaTitle]=useState(''), [year,setYear]=useState(''), [metadata,setMetadata]=useState<Metadata|null>(null), [tvmazeId,setTvmazeId]=useState(''), [attachments,setAttachments]=useState('');
   const [approver,setApprover]=useState('Local operator'), [confirmed,setConfirmed]=useState(false), [log,setLog]=useState<{title:string;text:string}|null>(null);
@@ -49,7 +53,7 @@ export function App() {
   const [draft, setDraft] = useState<SessionDraft | null>(null);
   const [drafts, setDrafts] = useState<SessionDraft[]>([]);
   const group:Group|undefined=session?.matches.groups[groupIndex];
-  const activeJobs=jobs.filter(j=>j.state==='queued'||j.state==='running').length;
+  const activeJobs = [...jobs, ...acquisitionJobs].filter(job => job.state === 'queued' || job.state === 'running').length;
   const issues = session ? [...session.matches.issues, ...session.warnings] : [];
   const selectedChoices=useMemo(()=>Object.values(choices),[choices]);
 
@@ -58,11 +62,14 @@ export function App() {
     try {await fn();} catch(e) {setError(e instanceof Error?e.message:String(e));} finally{setBusy('');}
   }
   async function refresh(client:Api) {
-    const [a,b,c,d,e,f]=await Promise.all([client.request<Inspection[]>('/api/sessions'),client.request<Template[]>('/api/templates'),client.request<StoredPlan[]>('/api/plans'),client.request<Job[]>('/api/jobs'),client.request<Tool[]>('/api/tools'),client.request<SessionDraft[]>('/api/drafts')]);
-    setSessions(a);setTemplates(b);setPlans(c);setJobs(d);setTools(e);setDrafts(f);
+    const [a,b,c,d,e,f,g]=await Promise.all([client.request<Inspection[]>('/api/sessions'),client.request<Template[]>('/api/templates'),client.request<StoredPlan[]>('/api/plans'),client.request<Job[]>('/api/jobs'),client.request<Tool[]>('/api/tools'),client.request<SessionDraft[]>('/api/drafts'),client.request<AcquisitionJob[]>('/api/acquisition-jobs')]);
+    setSessions(a);setTemplates(b);setPlans(c);setJobs(d);setTools(e);setDrafts(f);setAcquisitionJobs(g);
   }
   useEffect(()=>{if(!api)return;let cancelled=false;
-    const interval=setInterval(()=>api.request<Job[]>('/api/jobs').then(v=>{if(!cancelled)setJobs(v);}).catch(()=>{}),1800);
+    const interval = setInterval(() => {
+      api.request<Job[]>('/api/jobs').then(value => { if (!cancelled) setJobs(value); }).catch(() => {});
+      api.request<AcquisitionJob[]>('/api/acquisition-jobs').then(value => { if (!cancelled) setAcquisitionJobs(value); }).catch(() => {});
+    }, 1600);
     return()=>{cancelled=true;clearInterval(interval);};
   },[api]);
   function resetSelection() {setTemplate(null);setPreview(null);setPlan(null);setConfirmed(false);setOverrides('');}
@@ -106,6 +113,8 @@ export function App() {
     setPlans([]);
     setDraft(null);
     setDrafts([]);
+    setAcquisitionJobs([]);
+    setStagedSources([]);
     setView('home');
     resetSelection();
     setError('');
@@ -113,9 +122,9 @@ export function App() {
 
   function draftSettings(): DraftSettings {
     const inputPaths = linePaths(paths);
-    const [primary, ...otherSources] = draft?.settings.sources ?? [];
+    const primary = draft?.settings.sources.find(source => source.origin === 'local');
     const sources = inputPaths.length ? [{ ...primary, label: sourceLabel, paths: inputPaths,
-      recursive, origin: primary?.origin ?? 'local', excluded: primary?.excluded ?? [] }, ...otherSources] : otherSources;
+      recursive, origin: 'local' as const, excluded: primary?.excluded ?? [] }, ...stagedSources] : stagedSources;
     return {
       name, kind, sources, inspection_id: session?.session.id ?? null, template_id: template?.id ?? null,
       reference: kind === 'series' ? group?.episode ?? null : null, choices: selectedChoices,
@@ -138,6 +147,7 @@ export function App() {
       setChoices({});
     }
     setDraft(saved);
+    setStagedSources(saved.settings.sources.filter(source => source.origin !== 'local'));
     return saved;
   }
 
@@ -155,7 +165,7 @@ export function App() {
     await action('Opening session', async () => {
       const current = await api.request<SessionDraft>(`/api/drafts/${identifier}`);
       const settings = current.settings;
-      const source = settings.sources[0];
+      const source = settings.sources.find(group => group.origin === 'local');
       if (settings.inspection_id) {
         const inspection = await api.request<Inspection>(`/api/sessions/${settings.inspection_id}`);
         selectSession(inspection, source?.paths ?? []);
@@ -173,6 +183,7 @@ export function App() {
       setPaths(source?.paths.join('\n') ?? '');
       setRecursive(source?.recursive ?? true);
       setSourceLabel(source?.label ?? 'Local media');
+      setStagedSources(settings.sources.filter(group => group.origin !== 'local'));
       setMatchOptions(JSON.stringify(settings.match_options));
       setTemplate(templates.find(item => item.id === settings.template_id) ?? null);
       setOverrides(JSON.stringify(settings.overrides));
@@ -202,10 +213,41 @@ export function App() {
     setView('matching');
     setNotice(result.matches.issues.length||result.warnings.length?'Review the matching issues before selecting tracks.':'Sources matched. Review reference tracks next.');
   });}
-  async function acquire(e:FormEvent) {e.preventDefault();if(!api)return;await action('Acquiring media',async()=>{
-    const result=await api.request<Acquisition>(`/api/acquire/${acqMode}`,acqMode==='archive'?{path:acqSource,workspace}:{url:acqSource,filename,workspace,allow_network:networkConsent});
-    setAcquisition(result);setNotice(`Acquired ${result.files.length} file(s) using ${result.method}.`);
-  });}
+  async function acquire(event: FormEvent) {
+    event.preventDefault();
+    if (!api) return;
+    await action('Queueing acquisition', async () => {
+      const job = await api.request<AcquisitionJob>(`/api/acquisition-jobs/${acqMode}`, acqMode === 'archive'
+        ? { path: acqSource, workspace }
+        : { url: acqSource, filename, workspace, allow_network: networkConsent, extract: extractDownload });
+      setAcquisitionJobs(previous => [job, ...previous.filter(item => item.id !== job.id)]);
+      setNotice('Acquisition added to the queue.');
+    });
+  }
+
+  function useAcquisition(job: AcquisitionJob) {
+    if (!job.result) return;
+    const imported = job.result.staging_path ? [job.result.staging_path] : job.result.files.map(file => file.path);
+    setStagedSources(previous => previous.some(group => group.paths[0] === imported[0]) ? previous : [
+      ...previous, { label: job.label, origin: job.kind, paths: imported, recursive: true, excluded: [] },
+    ]);
+    clearPlan();
+    setView('sources');
+  }
+
+  function extractArchive(path: string) {
+    setAcqMode('archive');
+    setAcqSource(path);
+    setView('sources');
+  }
+
+  async function cancelAcquisition(job: AcquisitionJob) {
+    if (!api) return;
+    await action('Cancelling acquisition', async () => {
+      const cancelled = await api.request<AcquisitionJob>(`/api/acquisition-jobs/${job.id}/cancel`, {});
+      setAcquisitionJobs(previous => previous.map(item => item.id === job.id ? cancelled : item));
+    });
+  }
   function updateChoice(key:string, patch:Partial<Choice>) {setChoices(prev=>({...prev,[key]:{...prev[key],...patch}}));resetSelection();}
   function toggleChoice(path:string,s:Stream) {const key=trackKey(path,s.index);setChoices(prev=>{const next={...prev};if(next[key])delete next[key];else next[key]=baseChoice(path,s);return next;});resetSelection();}
   async function createTemplate() {if(!api||!session||!group)return;await action('Creating template',async()=>{
@@ -255,6 +297,7 @@ export function App() {
           setAttachments('');
           setSourceLabel('Local media');
           setRecursive(true);
+          setStagedSources([]);
           setView('sources');
         }}>New session</button></div>
         <div className="table-wrap">
@@ -268,6 +311,7 @@ export function App() {
               <td><button className="link-button" type="button" onClick={() => {
                 if (session?.session.id !== item.session.id) {
                   setDraft(null);
+                  setStagedSources([]);
                   selectSession(item);
                 }
                 navigate('matching');
@@ -282,7 +326,7 @@ export function App() {
           <ul>{tools.map(tool => <li key={tool.name}>{tool.name} · {tool.available ? 'Available' : 'Missing'}</li>)}</ul>
         </details>
       </>}
-      {view === 'sources' && <div className="columns source-workspace">
+      {view === 'sources' && <><div className="columns source-workspace">
         <Panel title="Local files and directories">
           <form className="form" onSubmit={match}>
             <Field label="Session name"><input value={name} onChange={event => setName(event.target.value)} required /></Field>
@@ -292,14 +336,26 @@ export function App() {
                 onClick={() => setKind(mode)}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}
             </div>
             <Field label="Media paths" hint="Enter one file or directory path per line.">
-              <textarea rows={6} value={paths} onChange={event => { setPaths(event.target.value); clearPlan(); }} required />
+              <textarea rows={6} value={paths} onChange={event => { setPaths(event.target.value); clearPlan(); }} />
             </Field>
             <label className="check-row"><input type="checkbox" checked={recursive} onChange={event => setRecursive(event.target.checked)} /> Scan subdirectories</label>
             <div className="row-actions">
               <button type="button" onClick={() => setBrowser('sources')}>Browse files or directories</button>
-              <button className="primary" disabled={!!busy || !linePaths(paths).length}>Inspect &amp; match</button>
+              <button className="primary" disabled={!!busy || (!linePaths(paths).length && !stagedSources.length)}>Inspect &amp; match</button>
             </div>
           </form>
+          {stagedSources.length > 0 && <div className="table-wrap">
+            <table><thead><tr><th>Staged label</th><th>Origin</th><th>Paths</th><th>Action</th></tr></thead>
+              <tbody>{stagedSources.map((group, index) => <tr key={group.id ?? group.paths[0]}>
+                <td><input aria-label={`Label for ${group.label}`} value={group.label} onChange={event => {
+                  setStagedSources(previous => previous.map((item, position) => position === index ? { ...item, label: event.target.value } : item));
+                  clearPlan();
+                }} /></td>
+                <td>{group.origin}</td><td title={group.paths.join('\n')}>{group.paths.length}</td>
+                <td><button type="button" onClick={() => { setStagedSources(previous => previous.filter((_, position) => position !== index)); clearPlan(); }}>Remove source group</button></td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
         </Panel>
         <Panel title="Archives and URLs">
           <form className="form" onSubmit={acquire} onDragOver={event => {
@@ -321,6 +377,7 @@ export function App() {
             {acqMode === 'url' && <>
               <Field label="Destination filename"><input value={filename} onChange={event => setFilename(event.target.value)} required /></Field>
               <label className="check-row"><input type="checkbox" checked={networkConsent} onChange={event => setNetworkConsent(event.target.checked)} /> Authorize download</label>
+              <label className="check-row"><input type="checkbox" checked={extractDownload} onChange={event => setExtractDownload(event.target.checked)} /> Extract after download</label>
               {!config.allow_network && <p className="muted">Network acquisition is disabled in the service configuration.</p>}
             </>}
             <Field label="Staging directory"><input value={workspace} onChange={event => setWorkspace(event.target.value)} required /></Field>
@@ -328,16 +385,8 @@ export function App() {
               {acqMode === 'archive' ? 'Extract archive' : 'Download'}
             </button></div>
           </form>
-          {acquisition && <div className="acquisition-result">
-            <p>{acquisition.files.length} staged via {acquisition.method}</p>
-            <div className="row-actions">
-              <button type="button" onClick={() => addPaths(acquisition.staging_path ? [acquisition.staging_path] : acquisition.files.map(file => file.path))}>Add staged sources</button>
-              {acquisition.files.length === 1 && /\.(zip|7z|rar|tar|gz|bz2|xz)$/i.test(acquisition.files[0].path) &&
-                <button type="button" onClick={() => { setAcqMode('archive'); setAcqSource(acquisition.files[0].path); }}>Use downloaded archive</button>}
-            </div>
-          </div>}
         </Panel>
-      </div>}
+      </div><AcquisitionJobs jobs={acquisitionJobs} onUse={useAcquisition} onExtract={extractArchive} onCancel={cancelAcquisition} /></>}
       {view === 'matching' && (session ? <>
         <div className="row-actions">
           <button type="button" onClick={() => navigate('sources')}>Edit sources</button>
@@ -407,7 +456,7 @@ export function App() {
         {!plan && <p className="empty">Generate a plan in Output or select a saved plan to review.</p>}
         {plan&&<Panel title="Review exact plan" description="No encoding or muxing occurs until you explicitly approve and enqueue this plan." action={<Badge tone={plan.approval?'green':'amber'}>{plan.approval?'Approved':'Awaiting approval'}</Badge>}><div className="digest"><span>SHA-256 digest</span><code>{plan.digest}</code></div>{plan.plan.jobs.map(j=><div className="plan-job" key={j.id}><div><strong>{basename(j.output_path)}</strong><small title={j.output_path}>{j.output_path}</small></div><details><summary>{j.tracks.length} tracks · {j.tracks.filter(t=>t.action==='encode').length} encode</summary><div className="table-wrap"><table><thead><tr><th>Input / stream</th><th>Kind</th><th>Action</th><th>Metadata</th></tr></thead><tbody>{j.tracks.map((t,i)=><tr key={i}><td>{basename(t.source_path)} #{t.stream_index}</td><td>{t.kind}</td><td>{t.action==='copy'?'Copy':t.audio_codec}</td><td>{[t.language,t.title,t.default===null?null:`Default: ${t.default?'yes':'no'}`,t.forced===null?null:`Forced: ${t.forced?'yes':'no'}`].filter(Boolean).join(' · ')||'Preserve'}</td></tr>)}</tbody></table></div>{j.title&&<p className="plan-meta"><strong>Container title:</strong> {j.title}</p>}{j.tags.length>0&&<div className="plan-meta">{j.tags.map(tag=><div key={tag.name}><strong>{tag.name}:</strong> {tag.value}</div>)}</div>}{j.attachments.length>0&&<div className="plan-meta"><strong>External attachments</strong>{j.attachments.map(a=><div key={a.name}>{a.name} · {a.mime_type} · {a.source.path}</div>)}</div>}</details></div>)}<div className="row-actions"><button className="secondary" onClick={()=>exportJson(plan.plan,'mux-plan.json')}><Icon name="download" size={16}/> Export plan</button></div>{!plan.approval?<div className="approval-box"><Field label="Approved by"><input value={approver} onChange={e=>setApprover(e.target.value)}/></Field><label className="check-row"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact output paths and track choices in this plan.</label><button className="primary" disabled={!!busy||!confirmed||!approver.trim()} onClick={approve}>Approve exact plan</button></div>:<div className="approval-box"><Badge tone="green">Approved by {plan.approval.approved_by}</Badge><button className="primary" disabled={!!busy} onClick={enqueue}>Enqueue approved jobs <Icon name="arrow" size={16}/></button></div>}</Panel>}
       </>}
-      {view === 'queue' && <div className="table-wrap">
+      {view === 'queue' && <><div className="table-wrap">
         <table className="queue-table">
           <thead><tr><th>Output</th><th>State</th><th>Stage</th><th>Progress</th><th>Message</th><th>Actions</th></tr></thead>
           <tbody>{jobs.map(job => <tr key={job.id}>
@@ -424,7 +473,7 @@ export function App() {
           </tr>)}</tbody>
         </table>
         {!jobs.length && <p className="empty">No queued jobs</p>}
-      </div>}
+      </div><AcquisitionJobs jobs={acquisitionJobs} onUse={useAcquisition} onExtract={extractArchive} onCancel={cancelAcquisition} /></>}
       {browser && <ServerBrowser api={api} foldersOnly={browser === 'destination'} onClose={() => setBrowser(null)}
         onSelect={selected => {
           if (browser === 'destination') setDestination(selected[0]);
