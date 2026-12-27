@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mux_core.artifacts import write_new_json
+from mux_core.discovery import scan
 from mux_core.encoding import audio_command
 from mux_core.errors import MetadataError, PlanSafetyError, ExecutionError
 from mux_core.execution import execute_job, _process
@@ -159,6 +160,35 @@ class RealMediaTests(Fixture):
         self.assertEqual(plan.jobs[0].output_path.name,"Demo_ film (2020).mkv")
         self.assertFalse(plan.jobs[0].output_path.exists())
         self.assertEqual(plan.jobs[0].tracks[0].default, asset.streams[0].disposition.default)
+
+    def test_folder_with_standalone_ancillary_files_can_plan(self):
+        source = self.synthetic()
+        chapters = self.root / "chapters.xml"
+        chapters.write_text("<Chapters/>", encoding="utf-8")
+        self.assertIn(chapters, {file.path for file in scan([self.root]).files})
+
+        report = inspect_session([self.root], name="Demo", kind="movie")
+        self.assertEqual(tuple(asset.path for asset in report.session.sources), (source,))
+        self.assertFalse(report.warnings)
+        self.assertFalse(report.matches.issues)
+
+        explicit = inspect_session([source, chapters], name="Demo", kind="movie")
+        self.assertEqual(explicit.warnings[0].path, chapters)
+        self.assertIn("configured separately", explicit.warnings[0].message)
+
+    @unittest.skipUnless(shutil.which("mkvmerge"), "MKVMerge executable unavailable")
+    def test_distinguish_ac3_from_eac3_using_installed_tools(self):
+        path = self.root / "dolby.mka"
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000",
+            "-map", "0:a", "-map", "0:a", "-t", "0.2", "-c:a:0", "ac3", "-c:a:1", "eac3",
+            "-disposition:a:0", "0", "-disposition:a:1", "0", str(path),
+        ], check=True, timeout=20)
+        asset = probe(path)
+        info = identify(path, executable=shutil.which("mkvmerge"))
+        ids = {track.codec_id: track.id for track in info.tracks}
+        for stream, codec_id in zip(asset.streams, ("A_AC3", "A_EAC3"), strict=True):
+            self.assertEqual(translate_stream(asset, stream.index, info), ids[codec_id])
 
     def test_real_audio_encode_and_mock_final_mux(self):
         source = self.synthetic()

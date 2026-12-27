@@ -135,6 +135,8 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             async with app.router.lifespan_context(app):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test") as client:
                     self.assertEqual((await client.get("/api/jobs")).status_code,401)
+                    invalid_token = await client.get("/api/jobs", headers=[(b"Authorization", b"Bearer invalid-\xe9")])
+                    self.assertEqual(invalid_token.status_code, 401)
                     self.assertEqual((await client.post("/api/sessions",headers=headers,json={"name":"bad","kind":"movie","paths":[str(base)]})).status_code,400)
                     self.assertEqual((await client.post("/api/acquire/url",headers=headers,json={"url":"https://example.invalid","filename":"x","workspace":str(media),"allow_network":True})).status_code,400)
                     resp = await client.post("/api/sessions",headers=headers,json={"name":"Demo","kind":"movie","paths":[str(source)]})

@@ -76,12 +76,11 @@ def identify(path: Path, *, executable: str, timeout: float = 30) -> Identificat
 
 def _codec_matches(stream: Stream, track: IdentifiedTrack) -> bool:
     codec = (stream.codec or "").lower()
-    props = track.properties
-    values = (track.codec_id.lower(), track.codec.lower())
+    codec_id, display_name = track.codec_id.lower(), track.codec.lower()
     if codec.startswith("pcm_"):
-        return any("pcm" in value or "a_pcm" in value for value in values)
+        return codec_id.startswith("a_pcm/") or display_name == "pcm"
     aliases = _CODEC_ALIASES.get(codec, (codec,) if codec else ())
-    return any(value == alias or (alias in value and len(alias) >= 3) for value in values for alias in aliases)
+    return display_name in aliases or any(codec_id == alias or codec_id.startswith(alias + "/") for alias in aliases)
 
 
 def _compatible(stream: Stream, track: IdentifiedTrack) -> bool:

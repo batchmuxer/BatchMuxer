@@ -7,12 +7,13 @@ from pathlib import Path
 
 from .models import Contract, SourceSnapshot
 
+ANCILLARY_EXTENSIONS = frozenset({".ttf", ".otf", ".ttc", ".xml", ".chapters"})
 MEDIA_EXTENSIONS = frozenset({
     ".mkv", ".mp4", ".m4v", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".mpg",
     ".mpeg", ".flv", ".wmv", ".m4a", ".aac", ".ac3", ".eac3", ".dts", ".dtshd",
     ".flac", ".wav", ".mp3", ".ogg", ".opus", ".wma", ".srt", ".ass", ".ssa",
-    ".vtt", ".sup", ".sub", ".idx", ".ttf", ".otf", ".ttc", ".xml", ".chapters",
-})
+    ".vtt", ".sup", ".sub", ".idx",
+}) | ANCILLARY_EXTENSIONS
 
 
 class ScanWarning(Contract):
@@ -29,16 +30,18 @@ def _is_link(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
 
-def scan(paths: list[str | Path] | tuple[str | Path, ...], *, recursive: bool = True) -> ScanResult:
+def scan(paths: list[str | Path] | tuple[str | Path, ...], *, recursive: bool = True,
+         include_ancillary: bool = True) -> ScanResult:
     """Scan files/folders without following symlinks or mutating inputs."""
     found: dict[Path, SourceSnapshot] = {}
     warnings: list[ScanWarning] = []
+    extensions = MEDIA_EXTENSIONS if include_ancillary else MEDIA_EXTENSIONS - ANCILLARY_EXTENSIONS
 
     def warn(path: Path, message: str) -> None:
         warnings.append(ScanWarning(path=path, message=message))
 
     def add(path: Path) -> None:
-        if _is_link(path) or path.suffix.lower() not in MEDIA_EXTENSIONS:
+        if _is_link(path) or path.suffix.lower() not in extensions:
             return
         try:
             snapshot = SourceSnapshot.from_path(path)
@@ -52,7 +55,9 @@ def scan(paths: list[str | Path] | tuple[str | Path, ...], *, recursive: bool = 
             if any(_is_link(part) for part in (root, *root.parents)):
                 warn(root, "symlink or junction skipped")
             elif root.is_file():
-                if root.suffix.lower() not in MEDIA_EXTENSIONS:
+                if not include_ancillary and root.suffix.lower() in ANCILLARY_EXTENSIONS:
+                    warn(root, "standalone ancillary file must be configured separately from playable sources")
+                elif root.suffix.lower() not in extensions:
                     warn(root, "unsupported extension")
                 else:
                     add(root)

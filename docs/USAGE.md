@@ -4,6 +4,8 @@
 
 Use your own or authorized media. Keep sources in a dedicated existing directory and choose a new destination subdirectory for output. The API allows only configured roots. The SQLite database, acquired-file staging records and artifacts are service state; keep the service data directory separate from every authorized media root. Back up state while the service is stopped.
 
+Local inventory includes standalone font, XML, and chapter files. Folder-based session inspection probes playable media and subtitle streams. Add standalone files such as fonts explicitly in the plan's attachments. Chapter authoring is pending.
+
 An existing output is never silently replaced. Choose a different name or destination, then regenerate and approve. If an input changes after inspection, inspect again and create a fresh plan. Plans made by earlier checkpoints are not guaranteed execution-compatible with the final probe schema.
 
 ## Web workspace

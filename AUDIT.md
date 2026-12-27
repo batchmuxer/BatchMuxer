@@ -64,3 +64,12 @@ The revised backend milestone order follows the dependencies in the frontend pla
 - On a live FastAPI process bound to `127.0.0.1:18764`, unauthenticated API access returned `401`, tools and configuration loaded, and series and cancellation plans were saved and retrieved with identical digests. Unapproved enqueue and unconfirmed approval each returned `400`. CLI-generated movie planning also completed. Baseline stopped before approval, encode, or mux.
 - Real FFprobe and MKVMerge identification reproduced an AC-3 stream matching two MKVMerge tracks when E-AC-3 is present. A folder containing valid video alongside `Chapters.xml` produced a blocking probe warning and matching issue for the XML.
 - Desktop compilation, graphical use, Docker runtime, and user-provided media remain separate verification items.
+
+## Approved synthetic workflow and first backend fixes
+
+- The exact movie plan completed through the installed CLI with FFV1 video and AAC audio. An attempted repeat of the already-approved plan exited `1` on the existing destination and preserved its bytes.
+- The exact two-episode series plan completed through the live FastAPI scheduler. FFprobe and MKVMerge confirmed reordered source stream indices, output track order, Opus audio, metadata, flags, and attachment metadata. Attachment extraction matched the original bytes in both episodes. S01E02 included the forced English subtitle and a subtitle packet. All three outputs had 12 video packets with the same ordered hashes as the source. The API returned the existing jobs on repeat enqueue.
+- The exact cancellation plan started a real FFmpeg encode before API cancellation. The queue persisted a cancellation result and published no output. All seven original synthetic files retained their SHA-256 fingerprints.
+- FFprobe emitted an Opus packet-header diagnostic on both series outputs. FFmpeg decoded both audio streams with `-xerror` and returned `0`. Preserve this as an open compatibility diagnostic.
+- Fixed AC-3/E-AC-3 matching with exact codec names and codec-ID variants. Folder-based inspection now excludes standalone fonts and chapter/tag documents from probing. Explicit paths of these types return instructions to configure them separately. Also fixed an HTTP `500` path caused by non-ASCII authorization input so bad credentials return `401`.
+- Regression run for these changes: **123 passed, 65 subtests passed, 3 deselected, 0 failures** in 8.51 seconds. Separately staged exact plans cover the three remaining tests that write mux outputs.

@@ -33,7 +33,7 @@ class Inspection(Contract):
 
 def inspect_session(paths: list[str | Path] | tuple[str | Path, ...], *, name: str, kind: SessionKind,
                     options: MatchOptions | None = None, timeout: float = 30) -> Inspection:
-    inventory = scan(paths)
+    inventory = scan(paths, include_ancillary=False)
     session = Session(name=name, kind=kind, sources=inventory.files)
     warnings = list(inventory.warnings)
     assets: list[MediaAsset] = []

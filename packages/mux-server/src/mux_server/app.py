@@ -128,7 +128,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def authorized(authorization: Annotated[str | None, Header()] = None) -> None:
         if not settings.token or not settings.roots or not hasattr(app.state, "store"):
             raise HTTPException(503, "Configure token, authorized media roots and service data directory")
-        if not authorization or not hmac.compare_digest(authorization, "Bearer " + settings.token):
+        if not authorization or not hmac.compare_digest(authorization.encode(), ("Bearer " + settings.token).encode()):
             raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
 
     auth = [Depends(authorized)]
