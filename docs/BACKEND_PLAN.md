@@ -1,0 +1,35 @@
+# Backend implementation plan for the confirmed workflow
+
+**Status** The owner approved the contract changes. The existing engine, CLI, and FastAPI service remain the shared processing path.
+
+## Editable sessions and source groups
+
+Add an Alembic migration for versioned session drafts. A draft stores a stable session ID and revision, its movie/series mode, source groups with stable IDs and display labels, original path/URL provenance, include/exclude settings, options for scan and matching, and the operator’s settings for tracks, metadata, and output. Keep immutable inspections, templates, plans, approvals, and job records readable through their existing interfaces. Opening a legacy inspection may initialize a new draft from its stored sources. Its legacy plan and approval remain tied to their existing plan ID and digest.
+
+Draft writes include the revision that was edited. Concurrent clients get a revision conflict and a chance to reload. A plan generated from a draft records its draft revision in the service. A later edit makes a pending approval or enqueue from the old revision unavailable. Already queued jobs continue with their frozen plans. The API and CLI use models and operations exposed by `mux_core`.
+
+Directory and file paths are primary inputs. A source group may also refer to a local ZIP/7-Zip archive, a direct media URL, or a direct archive URL. Persist download/extraction task records and provenance as background operations managed by the existing service. A direct archive URL can be downloaded and then extracted under the same explicit acquisition request. Preserve the network opt-in and archive safety constraints. Rescan updates inventory and leaves manual assignments recorded against stable source identities, with stale assignment diagnostics where needed.
+
+## Matching and track inheritance
+
+Add declarative matching rules per source group and preserve explicit choices separately. Resolve season association and offsets, profile-specific patterns, title/path evidence and sequential mapping to candidates. Return candidate reasons and conflicts. Limit custom regex execution and pattern/input size. Provide corrected/excluded state and choose deterministic ordering without using order to silently resolve ambiguous matches.
+
+Introduce a versioned selection schema for semantic matching and sparse overrides. Store source-group identity, media kind, language, title, codec, channel layout, existing flags, and optional relative-position evidence. Resolve field overrides on top of the reference and expose field provenance. A required missing track blocks, optional omits, fallback requires an explicitly selected alternative, and skip produces no output job for that episode. Preserve v1 template parsing. Keep FFprobe indices and MKVMerge IDs separate.
+
+## Resolved media plan and output
+
+Version the plan schema when new settings change execution. Capture approved audio settings, filter parameters, flags, sync, chapters, attachment selection, exact paths, order, and effective metadata. Keep v1 plans readable with their existing fingerprints and digest. Bind execution to typed, validated options. Structured audio parameters map to codec-specific argument builders without arbitrary FFmpeg options or shell interpolation. Copy-only video and MKVMerge final assembly remain enforced centrally.
+
+Use the same core renderer for previews, approval, and execution path validation. Support safe component templates below an authorized destination, documented token aliases/formatting, presets, and per-output collision diagnostics. Preview sanitization and reject traversal and existing destinations. Add configurable source or TVmaze metadata, editing, and bulk validation.
+
+## Queue and release evidence
+
+Use persistent queue states for acquisition and mux jobs and report meaningful tool progress. Define a validated publish checkpoint with enough information to reconcile a completed file with a job after interruption, then test power-loss and cancellation boundaries. Retry can create a new attempt only when the destination is still free and the exact plan and sources remain valid. Any repackaged application uses this same backend and approved UI.
+
+Test upgrades from populated legacy databases and preserve v1 plan digests. For synthetic integration, compare video packets, verify audio/metadata/subtitles/chapters with installed tools, and exercise file, directory, archive, and URL acquisition. Use graphical browser evidence and separate native Tauri and Docker build/runtime evidence.
+
+## Revisioned draft checkpoint
+
+Database revision `0003` persists session drafts and associates generated plans with the draft ID and revision. A stale edit, approval, or initial enqueue returns `409`. Existing queued jobs continue with their approved plans. Legacy inspections, templates, plan documents, and approval digests remain available. Draft inspection uses persisted directory or file paths, source labels, recursion, and exclusions. The browser can save and reopen drafts with the original directory choice, metadata, and output fields.
+
+Verified with populated SQLite migration tests, real-tool draft/API tests, and headed Chrome against the local service. After a browser reload and reconnect, the saved draft restored its directory path, metadata year, destination, and theme. The draft’s UI-generated plan was reviewed without enqueueing it.

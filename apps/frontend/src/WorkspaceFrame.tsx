@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 
 export const workspaces = [
   ['home', 'Home / Sessions'], ['sources', 'Sources'], ['matching', 'Matching'],
@@ -8,13 +8,15 @@ export const workspaces = [
 ] as const;
 export type View = typeof workspaces[number][0];
 
-export function WorkspaceFrame({ view, onNavigate, onRefresh, onDisconnect, onBrowse, sessionName, destination,
+export function WorkspaceFrame({ view, onNavigate, onRefresh, onDisconnect, onBrowse, onSave, canSave, sessionName, destination,
   onDestination, onReview, onBrowseDestination, readiness, warnings, episodeCount, sourceCount, activeJobs, children }: {
     view: View;
     onNavigate: (view: View) => void;
     onRefresh: () => void;
     onDisconnect: () => void;
     onBrowse: () => void;
+    onSave: () => void;
+    canSave: boolean;
     sessionName?: string;
     destination: string;
     onDestination: (path: string) => void;
@@ -33,7 +35,18 @@ export function WorkspaceFrame({ view, onNavigate, onRefresh, onDisconnect, onBr
     window.localStorage.setItem('batchmuxer-theme', theme);
   }, [theme]);
 
-  function fromMenu(event: React.MouseEvent<HTMLButtonElement>, action: () => void) {
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && canSave) {
+        event.preventDefault();
+        onSave();
+      }
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [onSave, canSave]);
+
+  function fromMenu(event: MouseEvent<HTMLButtonElement>, action: () => void) {
     event.currentTarget.closest('details')?.removeAttribute('open');
     action();
   }
@@ -44,6 +57,7 @@ export function WorkspaceFrame({ view, onNavigate, onRefresh, onDisconnect, onBr
         <strong className="utility-brand">BatchMuxer</strong>
         <details className="workspace-menu"><summary>Session</summary><div className="menu-items">
           <button type="button" onClick={event => fromMenu(event, () => onNavigate('home'))}>Open saved session</button>
+          <button type="button" disabled={!canSave} onClick={event => fromMenu(event, onSave)}>Save session</button>
           <button type="button" onClick={event => fromMenu(event, onRefresh)}>Refresh from service</button>
           <button type="button" onClick={event => fromMenu(event, onDisconnect)}>Disconnect</button>
         </div></details>

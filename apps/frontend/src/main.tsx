@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { FormEvent, ReactNode } from 'react';
 import { Api, exportJson } from './api';
 import { basename, episodeLabel, sizeLabel } from './types';
-import type { Acquisition, Choice, Config, Group, Inspection, Issue, Job, Kind, Metadata, Preview, StoredPlan, Stream, Template, Tool } from './types';
+import type { Acquisition, Choice, Config, DraftSettings, Group, Inspection, Issue, Job, Kind, Metadata, Preview, SessionDraft, StoredPlan, Stream, Template, Tool } from './types';
 import { ServerBrowser } from './ServerBrowser';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import type { View } from './WorkspaceFrame';
@@ -45,6 +45,9 @@ export function App() {
   const [approver,setApprover]=useState('Local operator'), [confirmed,setConfirmed]=useState(false), [log,setLog]=useState<{title:string;text:string}|null>(null);
   const [browser, setBrowser] = useState<'sources' | 'destination' | null>(null);
   const [recursive, setRecursive] = useState(true);
+  const [sourceLabel, setSourceLabel] = useState('Local media');
+  const [draft, setDraft] = useState<SessionDraft | null>(null);
+  const [drafts, setDrafts] = useState<SessionDraft[]>([]);
   const group:Group|undefined=session?.matches.groups[groupIndex];
   const activeJobs=jobs.filter(j=>j.state==='queued'||j.state==='running').length;
   const issues = session ? [...session.matches.issues, ...session.warnings] : [];
@@ -55,8 +58,8 @@ export function App() {
     try {await fn();} catch(e) {setError(e instanceof Error?e.message:String(e));} finally{setBusy('');}
   }
   async function refresh(client:Api) {
-    const [a,b,c,d,e]=await Promise.all([client.request<Inspection[]>('/api/sessions'),client.request<Template[]>('/api/templates'),client.request<StoredPlan[]>('/api/plans'),client.request<Job[]>('/api/jobs'),client.request<Tool[]>('/api/tools')]);
-    setSessions(a);setTemplates(b);setPlans(c);setJobs(d);setTools(e);
+    const [a,b,c,d,e,f]=await Promise.all([client.request<Inspection[]>('/api/sessions'),client.request<Template[]>('/api/templates'),client.request<StoredPlan[]>('/api/plans'),client.request<Job[]>('/api/jobs'),client.request<Tool[]>('/api/tools'),client.request<SessionDraft[]>('/api/drafts')]);
+    setSessions(a);setTemplates(b);setPlans(c);setJobs(d);setTools(e);setDrafts(f);
   }
   useEffect(()=>{if(!api)return;let cancelled=false;
     const interval=setInterval(()=>api.request<Job[]>('/api/jobs').then(v=>{if(!cancelled)setJobs(v);}).catch(()=>{}),1800);
@@ -101,17 +104,101 @@ export function App() {
     setSessions([]);
     setTemplates([]);
     setPlans([]);
+    setDraft(null);
+    setDrafts([]);
     setView('home');
     resetSelection();
     setError('');
+  }
+
+  function draftSettings(): DraftSettings {
+    const inputPaths = linePaths(paths);
+    const [primary, ...otherSources] = draft?.settings.sources ?? [];
+    const sources = inputPaths.length ? [{ ...primary, label: sourceLabel, paths: inputPaths,
+      recursive, origin: primary?.origin ?? 'local', excluded: primary?.excluded ?? [] }, ...otherSources] : otherSources;
+    return {
+      name, kind, sources, inspection_id: session?.session.id ?? null, template_id: template?.id ?? null,
+      reference: kind === 'series' ? group?.episode ?? null : null, choices: selectedChoices,
+      match_options: parseJson(matchOptions, {}), overrides: parseJson(overrides, []),
+      metadata: !metaTitle.trim() && !name.trim() ? null : {
+        ...metadata, title: { ...metadata?.title, title: metaTitle || name, year: year ? Number(year) : null },
+      },
+      destination: outputDir.trim() || null, pattern: pattern || null, attachments: parseJson(attachments, []),
+    };
+  }
+
+  async function persistDraft(client: Api) {
+    const settings = draftSettings();
+    const saved = draft
+      ? await client.request<SessionDraft>(`/api/drafts/${draft.id}/revise`, { revision: draft.revision, settings })
+      : await client.request<SessionDraft>('/api/drafts', settings);
+    if (!saved.settings.inspection_id && session) {
+      setSession(null);
+      resetSelection();
+      setChoices({});
+    }
+    setDraft(saved);
+    return saved;
+  }
+
+  async function saveDraft() {
+    if (!api || !name.trim()) return;
+    await action('Saving session', async () => {
+      await persistDraft(api);
+      await refresh(api);
+      setNotice('Session saved.');
+    });
+  }
+
+  async function openDraft(identifier: string) {
+    if (!api) return;
+    await action('Opening session', async () => {
+      const current = await api.request<SessionDraft>(`/api/drafts/${identifier}`);
+      const settings = current.settings;
+      const source = settings.sources[0];
+      if (settings.inspection_id) {
+        const inspection = await api.request<Inspection>(`/api/sessions/${settings.inspection_id}`);
+        selectSession(inspection, source?.paths ?? []);
+        const index = inspection.matches.groups.findIndex(item => episodeLabel(item.episode) === episodeLabel(settings.reference));
+        if (index >= 0) initGroup(inspection, index);
+        if (settings.choices.length) setChoices(Object.fromEntries(settings.choices.map(choice => [trackKey(choice.source_path, choice.stream_index), choice])));
+      } else {
+        setSession(null);
+        resetSelection();
+        setChoices({});
+      }
+      setDraft(current);
+      setName(settings.name);
+      setKind(settings.kind);
+      setPaths(source?.paths.join('\n') ?? '');
+      setRecursive(source?.recursive ?? true);
+      setSourceLabel(source?.label ?? 'Local media');
+      setMatchOptions(JSON.stringify(settings.match_options));
+      setTemplate(templates.find(item => item.id === settings.template_id) ?? null);
+      setOverrides(JSON.stringify(settings.overrides));
+      setMetadata(settings.metadata);
+      setMetaTitle(settings.metadata?.title.title ?? settings.name);
+      setYear(settings.metadata?.title.year?.toString() ?? '');
+      setOutputDir(settings.destination ?? '');
+      setPattern(settings.pattern ?? '');
+      setAttachments(JSON.stringify(settings.attachments));
+      setView(settings.inspection_id ? 'matching' : 'sources');
+    });
   }
   async function connect(e:FormEvent) {
     e.preventDefault();
     await action('Connecting',async()=>{const client=new Api(token.trim());const cfg=await client.request<Config>('/api/config');await refresh(client);setConfig(cfg);setApi(client);setToken('');setWorkspace(cfg.roots[0]||'');setOutputDir(cfg.roots[0]?cfg.roots[0].replace(/[\\/]$/,'')+(cfg.roots[0].includes('\\')?'\\':'/')+'outputs':'');setNotice('Connected to local service');});
   }
   async function match(e:FormEvent) {e.preventDefault();if(!api)return;await action('Inspecting media',async()=>{
-    const inputPaths = linePaths(paths);
-    const result=await api.request<Inspection>('/api/sessions',{name,kind,paths:inputPaths,recursive,options:parseJson(matchOptions,{})});selectSession(result, inputPaths);await refresh(api);
+    const saved = await persistDraft(api);
+    const { draft: inspected, inspection: result } = await api.request<{ draft: SessionDraft; inspection: Inspection }>(
+      `/api/drafts/${saved.id}/inspect`, { revision: saved.revision });
+    selectSession(result, linePaths(paths));
+    setDraft(inspected);
+    setMetadata(inspected.settings.metadata);
+    setMetaTitle(inspected.settings.metadata?.title.title ?? result.session.name);
+    setYear(inspected.settings.metadata?.title.year?.toString() ?? '');
+    await refresh(api);
     setView('matching');
     setNotice(result.matches.issues.length||result.warnings.length?'Review the matching issues before selecting tracks.':'Sources matched. Review reference tracks next.');
   });}
@@ -129,8 +216,9 @@ export function App() {
   async function resolvePreview() {if(!api)return;await action('Resolving selection',async()=>{const value=await api.request<Preview>('/api/preview',previewPayload());setPreview(value);clearPlan();setNotice(value.ready?'All groups resolved. Review the output plan next.':'Resolve the reported track or match issues.');});}
   async function fetchMetadata() {if(!api||!session)return;await action('Resolving TVmaze metadata',async()=>{const result=await api.request<Metadata>('/api/metadata/resolve',{session_id:session.session.id,show_id:Number(tvmazeId),allow_network:true});setMetadata(result);setMetaTitle(result.title.title);setYear(result.title.year?.toString()||'');clearPlan();setNotice('TVmaze metadata loaded.');});}
   async function buildPlan(e:FormEvent) {e.preventDefault();if(!api)return;await action('Building plan',async()=>{
-    const info={...metadata,title:{...(metadata?.title||{}),title:metaTitle||session?.session.name||'Untitled',year:year?Number(year):null}};
-    const result=await api.request<StoredPlan>('/api/plans',{...previewPayload(),output_dir:outputDir,pattern:pattern||null,metadata:info,attachments:parseJson(attachments,[])});setPlan(result);setConfirmed(false);await refresh(api);setView('review');setNotice('Immutable plan created. Review it before approval.');
+    const saved = await persistDraft(api);
+    const result = await api.request<StoredPlan>(`/api/drafts/${saved.id}/plan`, { revision: saved.revision });
+    setPlan(result);setConfirmed(false);await refresh(api);setView('review');setNotice('Immutable plan created. Review it before approval.');
   });}
   async function approve() {if(!api||!plan)return;await action('Approving plan',async()=>{const result=await api.request<StoredPlan>(`/api/plans/${plan.plan.id}/approve`,{digest:plan.digest,approved_by:approver,confirm:confirmed});setPlan(result);await refresh(api);setNotice('Exact plan approved.');});}
   async function enqueue() {if(!api||!plan)return;await action('Queueing jobs',async()=>{await api.request<Job[]>(`/api/plans/${plan.plan.id}/enqueue`,{});await refresh(api);setView('queue');setNotice('Approved jobs submitted to queue.');});}
@@ -141,7 +229,8 @@ export function App() {
 
   return <WorkspaceFrame
     view={view} onNavigate={navigate} onRefresh={() => action('Refreshing', () => refresh(api))}
-    onDisconnect={disconnect} sessionName={session?.session.name} destination={outputDir}
+    onDisconnect={disconnect} onSave={saveDraft} canSave={!!name.trim() && !busy}
+    sessionName={draft?.settings.name ?? session?.session.name} destination={outputDir}
     onDestination={setDestination} onReview={() => navigate(plan ? 'review' : 'output')}
     onBrowse={() => { navigate('sources'); setBrowser('sources'); }} onBrowseDestination={() => setBrowser('destination')}
     readiness={issues.length ? 'Matching needs review' : plan?.approval ? 'Plan approved' : plan ? 'Ready for approval' : session ? 'Session open' : 'No session'}
@@ -154,6 +243,7 @@ export function App() {
       {view === 'home' && <>
         <div className="row-actions"><button type="button" className="primary" onClick={() => {
           setSession(null);
+          setDraft(null);
           resetSelection();
           setPaths('');
           setName('');
@@ -161,21 +251,32 @@ export function App() {
           setMetaTitle('');
           setMetadata(null);
           setYear('');
+          setPattern('');
+          setAttachments('');
+          setSourceLabel('Local media');
+          setRecursive(true);
           setView('sources');
         }}>New session</button></div>
         <div className="table-wrap">
           <table>
             <thead><tr><th>Session</th><th>Mode</th><th>Sources</th><th>Output groups</th><th>Status</th></tr></thead>
-            <tbody>{sessions.map(item => <tr key={item.session.id}>
+            <tbody>{drafts.map(item => <tr key={item.id}>
+              <td><button className="link-button" type="button" onClick={() => openDraft(item.id)}>{item.settings.name}</button></td>
+              <td>{item.settings.kind}</td><td>{item.settings.sources.length} groups</td><td>—</td>
+              <td>{item.settings.inspection_id ? 'Inspected' : 'Draft'}</td>
+            </tr>)}{sessions.filter(item => !drafts.some(value => value.settings.inspection_id === item.session.id)).map(item => <tr key={item.session.id}>
               <td><button className="link-button" type="button" onClick={() => {
-                if (session?.session.id !== item.session.id) selectSession(item);
+                if (session?.session.id !== item.session.id) {
+                  setDraft(null);
+                  selectSession(item);
+                }
                 navigate('matching');
               }}>{item.session.name}</button></td>
               <td>{item.session.kind}</td><td>{item.session.sources.length}</td><td>{item.matches.groups.length}</td>
               <td>{item.matches.issues.length || item.warnings.length ? 'Needs review' : 'Matched'}</td>
             </tr>)}</tbody>
           </table>
-          {!sessions.length && <p className="empty">No sessions yet</p>}
+          {!sessions.length && !drafts.length && <p className="empty">No sessions yet</p>}
         </div>
         <details className="tool-details"><summary>Media tools</summary>
           <ul>{tools.map(tool => <li key={tool.name}>{tool.name} · {tool.available ? 'Available' : 'Missing'}</li>)}</ul>
@@ -185,6 +286,7 @@ export function App() {
         <Panel title="Local files and directories">
           <form className="form" onSubmit={match}>
             <Field label="Session name"><input value={name} onChange={event => setName(event.target.value)} required /></Field>
+            <Field label="Source label"><input value={sourceLabel} onChange={event => setSourceLabel(event.target.value)} required /></Field>
             <div className="segments" role="group" aria-label="Session mode">
               {(['movie', 'series'] as Kind[]).map(mode => <button key={mode} type="button" aria-pressed={kind === mode}
                 onClick={() => setKind(mode)}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}

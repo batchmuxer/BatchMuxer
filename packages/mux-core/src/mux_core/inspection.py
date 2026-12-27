@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import model_validator
 
-from .discovery import ScanWarning, scan
+from .discovery import ScanResult, ScanWarning, scan
 from .errors import BackendError
 from .matching import MatchOptions, MatchResult, match_session
 from .models import Contract, MediaAsset, Session, SessionKind
@@ -33,7 +33,12 @@ class Inspection(Contract):
 
 def inspect_session(paths: list[str | Path] | tuple[str | Path, ...], *, name: str, kind: SessionKind,
                     options: MatchOptions | None = None, timeout: float = 30, recursive: bool = True) -> Inspection:
-    inventory = scan(paths, recursive=recursive, include_ancillary=False)
+    return inspect_inventory(scan(paths, recursive=recursive, include_ancillary=False), name=name, kind=kind,
+                             options=options, timeout=timeout)
+
+
+def inspect_inventory(inventory: ScanResult, *, name: str, kind: SessionKind, options: MatchOptions | None = None,
+                      timeout: float = 30) -> Inspection:
     session = Session(name=name, kind=kind, sources=inventory.files)
     warnings = list(inventory.warnings)
     assets: list[MediaAsset] = []

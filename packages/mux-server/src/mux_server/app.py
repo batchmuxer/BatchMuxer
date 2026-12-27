@@ -6,7 +6,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -16,15 +16,16 @@ from pydantic import Field, ValidationError
 from mux_core import __version__
 from mux_core.acquisition import AcquisitionLimits, acquire_archive, acquire_local, acquire_url
 from mux_core.backends import discover_tools
-from mux_core.errors import BatchMuxerError, StoreError
-from mux_core.inspection import inspect_session
+from mux_core.drafts import DraftAttachment, DraftSettings, SessionDraft, draft_inventory
+from mux_core.errors import BatchMuxerError, DraftConflict, StoreError
+from mux_core.inspection import Inspection, inspect_inventory, inspect_session
 from mux_core.matching import EpisodeKey, MatchOptions
 from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
 from mux_core.models import Contract, ExternalAttachment, SessionKind, SourceSnapshot, TrackChoice
 from mux_core.output import materialize_plan
 from mux_core.scheduler import Scheduler
 from mux_core.selection import EpisodeOverride, SelectionTemplate, derive_template, preview_selection
-from mux_core.storage import Store
+from mux_core.storage import Store, StoredPlan
 from .config import RootGuard, Settings
 
 
@@ -114,6 +115,19 @@ class MetadataRequest(Contract):
     allow_network: bool = False
 
 
+class DraftRevision(Contract):
+    revision: int = Field(ge=1)
+
+
+class DraftUpdate(DraftRevision):
+    settings: DraftSettings
+
+
+class DraftInspection(Contract):
+    draft: SessionDraft
+    inspection: Inspection
+
+
 def create_app(settings: Settings | None = None, *, worker_executor=None) -> FastAPI:
     settings = settings or Settings.from_env()
 
@@ -161,6 +175,10 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def expected(_request: Request, exc: BatchMuxerError):
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
+    @app.exception_handler(DraftConflict)
+    def revision_conflict(_request: Request, exc: DraftConflict):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     @app.exception_handler(ValidationError)
     def invalid(_request: Request, exc: ValidationError):
         return JSONResponse(status_code=422, content={"detail": str(exc)[:2000]})
@@ -179,6 +197,28 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         for source in inspection.session.sources:
             guard().path(source.path)
         return inspection
+
+    def check_draft(settings: DraftSettings) -> DraftSettings:
+        root_guard = guard()
+        for group in settings.sources:
+            for path in (*group.paths, *group.excluded):
+                root_guard.path(path)
+        for option in (*settings.match_options.assignments, *settings.match_options.primaries):
+            root_guard.path(option.source_path)
+        for choice in settings.choices:
+            root_guard.path(choice.source_path)
+        for override in settings.overrides:
+            for choice in (*override.additional_tracks, *(rule.replacement for rule in override.rules if rule.replacement)):
+                root_guard.path(choice.source_path)
+        if settings.destination is not None:
+            root_guard.path(settings.destination)
+        for attachment in settings.attachments:
+            root_guard.path(attachment.path)
+        return settings
+
+    def attachment_snapshot(attachment: AttachmentRequest | DraftAttachment) -> ExternalAttachment:
+        return ExternalAttachment(source=SourceSnapshot.from_path(guard().path(attachment.path)), name=attachment.name,
+                                  mime_type=attachment.mime_type, description=attachment.description)
 
     def visible(value, check):
         try:
@@ -267,6 +307,56 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def session(identifier: UUID):
         return check_inspection(store().get_inspection(identifier))
 
+    @app.get("/api/drafts", dependencies=auth)
+    def drafts() -> tuple[SessionDraft, ...]:
+        return tuple(draft for draft in store().drafts() if visible(draft.settings, check_draft))
+
+    @app.post("/api/drafts", dependencies=auth)
+    def new_draft(settings: DraftSettings) -> SessionDraft:
+        return store().create_draft(check_draft(settings))
+
+    @app.get("/api/drafts/{identifier}", dependencies=auth)
+    def draft(identifier: UUID) -> SessionDraft:
+        value = store().get_draft(identifier)
+        check_draft(value.settings)
+        return value
+
+    @app.post("/api/drafts/{identifier}/revise", dependencies=auth)
+    def revise_draft(identifier: UUID, request: DraftUpdate) -> SessionDraft:
+        check_draft(store().get_draft(identifier, request.revision).settings)
+        return store().update_draft(identifier, request.revision, check_draft(request.settings))
+
+    @app.post("/api/drafts/{identifier}/inspect", dependencies=auth)
+    def inspect_draft(identifier: UUID, request: DraftRevision) -> DraftInspection:
+        current = store().get_draft(identifier, request.revision)
+        settings = check_draft(current.settings)
+        report = inspect_inventory(draft_inventory(settings), name=settings.name, kind=settings.kind,
+                                   options=settings.match_options)
+        store().save_inspection(check_inspection(report))
+        fresh_settings = settings.model_copy(update={"inspection_id": report.session.id, "template_id": None,
+            "reference": None, "choices": (), "overrides": ()})
+        updated = store().update_draft(identifier, request.revision, fresh_settings)
+        return DraftInspection(draft=updated, inspection=report)
+
+    @app.post("/api/drafts/{identifier}/plan", dependencies=auth)
+    def draft_plan(identifier: UUID, request: DraftRevision) -> StoredPlan:
+        current = store().get_draft(identifier, request.revision)
+        settings = check_draft(current.settings)
+        if not settings.inspection_id or not settings.template_id or settings.destination is None:
+            raise StoreError("inspect source groups, select tracks and choose a destination before planning")
+        report = check_inspection(store().get_inspection(settings.inspection_id))
+        inventory = draft_inventory(settings)
+        if inventory.files != report.session.sources or inventory.warnings or report.session.kind != settings.kind:
+            raise StoreError("draft source inventory changed; inspect sources again")
+        template = store().get_template(settings.template_id).template
+        selected = preview_selection(report.matches, template, settings.overrides, inspection_warnings=report.warnings)
+        attachments = tuple(attachment_snapshot(attachment) for attachment in settings.attachments)
+        plan = materialize_plan(report, selected, output_dir=settings.destination, metadata=settings.metadata,
+                                pattern=settings.pattern, attachments=attachments)
+        plan = plan.model_copy(update={"id": uuid5(current.id, f"{current.revision}:{plan.id}")})
+        guard().plan(plan)
+        return store().save_plan(plan, draft=current)
+
     @app.get("/api/templates", dependencies=auth)
     def templates():
         return store().templates()
@@ -305,8 +395,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     @app.post("/api/plans", dependencies=auth)
     def new_plan(request: PlanRequest):
         report, selected = selection(request)
-        attachments = tuple(ExternalAttachment(source=SourceSnapshot.from_path(guard().path(a.path)),
-                            name=a.name, mime_type=a.mime_type, description=a.description) for a in request.attachments)
+        attachments = tuple(attachment_snapshot(a) for a in request.attachments)
         plan = materialize_plan(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
                                 pattern=request.pattern, attachments=attachments)
         guard().plan(plan)

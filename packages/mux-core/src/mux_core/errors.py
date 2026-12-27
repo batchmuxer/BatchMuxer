@@ -36,3 +36,7 @@ class ExecutionCancelled(ExecutionError):
 
 class StoreError(BatchMuxerError):
     """Persistent state or job lifecycle error."""
+
+
+class DraftConflict(StoreError):
+    """The referenced session draft revision has changed."""

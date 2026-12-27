@@ -10,9 +10,10 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, URL, create_engine, event, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from .errors import StoreError
+from .drafts import DraftSettings, SessionDraft
+from .errors import DraftConflict, StoreError
 from .execution import JobResult, Progress
 from .inspection import Inspection
 from .models import Contract, MuxPlan, PlanApproval
@@ -52,6 +53,21 @@ class PlanRow(Base):
     document: Mapped[str] = mapped_column(Text)
     approval: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(40))
+
+
+class DraftRow(Base):
+    __tablename__ = "session_drafts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    document: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[str] = mapped_column(String(40))
+
+
+class DraftPlanRow(Base):
+    __tablename__ = "draft_plans"
+    plan_id: Mapped[str] = mapped_column(ForeignKey("plans.id"), primary_key=True)
+    draft_id: Mapped[str] = mapped_column(ForeignKey("session_drafts.id"))
+    revision: Mapped[int] = mapped_column(Integer)
 
 
 class JobRow(Base):
@@ -108,6 +124,26 @@ def _plan(row: PlanRow) -> StoredPlan:
     if approval and (approval.plan_id != plan.id or approval.digest != row.digest):
         raise StoreError("stored approval does not match plan")
     return StoredPlan(plan=plan, digest=row.digest, approval=approval, created_at=row.created_at)
+
+
+def _draft_row(db: Session, identifier: UUID | str, revision: int | None = None) -> DraftRow:
+    row = db.get(DraftRow, str(identifier))
+    if row is None:
+        raise StoreError("session draft not found")
+    if revision is not None and revision != row.revision:
+        raise DraftConflict("session draft changed; reload the current revision")
+    return row
+
+
+def _draft(row: DraftRow) -> SessionDraft:
+    return SessionDraft(id=row.id, revision=row.revision, settings=DraftSettings.model_validate_json(row.document),
+                        updated_at=row.updated_at)
+
+
+def _check_plan_revision(db: Session, plan_id: UUID) -> None:
+    bound = db.get(DraftPlanRow, str(plan_id))
+    if bound:
+        _draft_row(db, bound.draft_id, bound.revision)
 
 
 def _job(row: JobRow) -> JobRecord:
@@ -167,6 +203,39 @@ class Store:
             rows = db.scalars(select(InspectionRow).order_by(InspectionRow.created_at.desc())).all()
             return tuple(Inspection.model_validate_json(r.document) for r in rows)
 
+    def create_draft(self, settings: DraftSettings) -> SessionDraft:
+        settings = DraftSettings.model_validate_json(settings.model_dump_json())
+        with self.sessions.begin() as db:
+            row = DraftRow(id=str(uuid4()), revision=1, document=settings.model_dump_json(), updated_at=_now())
+            db.add(row)
+            return _draft(row)
+
+    def get_draft(self, identifier: UUID, revision: int | None = None) -> SessionDraft:
+        with self.sessions() as db:
+            return _draft(_draft_row(db, identifier, revision))
+
+    def drafts(self) -> tuple[SessionDraft, ...]:
+        with self.sessions() as db:
+            rows = db.scalars(select(DraftRow).order_by(DraftRow.updated_at.desc(), DraftRow.id)).all()
+            return tuple(_draft(row) for row in rows)
+
+    def update_draft(self, identifier: UUID, revision: int, settings: DraftSettings) -> SessionDraft:
+        settings = DraftSettings.model_validate_json(settings.model_dump_json())
+        with self.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            row = _draft_row(db, identifier, revision)
+            previous = _draft(row).settings
+            source_changed = (settings.name, settings.kind, settings.sources, settings.match_options) != (
+                previous.name, previous.kind, previous.sources, previous.match_options)
+            if source_changed and settings.inspection_id == previous.inspection_id:
+                settings = settings.model_copy(update={"inspection_id": None, "template_id": None,
+                    "reference": None, "choices": (), "overrides": ()})
+            if settings != previous:
+                row.revision += 1
+                row.document = settings.model_dump_json()
+                row.updated_at = _now()
+            return _draft(row)
+
     def save_template(self, template: SelectionTemplate) -> StoredTemplate:
         template = SelectionTemplate.model_validate_json(template.model_dump_json())
         identifier, timestamp = uuid4(), _now()
@@ -186,18 +255,28 @@ class Store:
             rows = db.scalars(select(TemplateRow).order_by(TemplateRow.created_at.desc())).all()
             return tuple(StoredTemplate(id=r.id, template=SelectionTemplate.model_validate_json(r.document), created_at=r.created_at) for r in rows)
 
-    def save_plan(self, plan: MuxPlan) -> StoredPlan:
+    def save_plan(self, plan: MuxPlan, *, draft: SessionDraft | None = None) -> StoredPlan:
         plan = MuxPlan.model_validate_json(plan.model_dump_json())
         digest = plan_digest(plan)
         with self.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            if draft:
+                _draft_row(db, draft.id, draft.revision)
             row = db.get(PlanRow, str(plan.id))
             if row:
                 if row.digest != digest:
                     raise StoreError("immutable plan ID is already bound to different content")
+                if draft:
+                    binding = db.get(DraftPlanRow, str(plan.id))
+                    if not binding or (binding.draft_id, binding.revision) != (str(draft.id), draft.revision):
+                        raise StoreError("plan ID is already bound outside this draft revision")
             else:
                 row = PlanRow(id=str(plan.id), session_id=str(plan.session_id), digest=digest,
                               document=plan.model_dump_json(), approval=None, created_at=_now())
                 db.add(row)
+                if draft:
+                    db.flush()
+                    db.add(DraftPlanRow(plan_id=row.id, draft_id=str(draft.id), revision=draft.revision))
             return _plan(row)
 
     def get_plan(self, identifier: UUID) -> StoredPlan:
@@ -213,12 +292,14 @@ class Store:
 
     def approve(self, identifier: UUID, *, digest: str, approved_by: str, confirm: bool) -> StoredPlan:
         with self.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             row = db.get(PlanRow, str(identifier))
             if not row:
                 raise StoreError("plan not found")
             stored = _plan(row)
             if digest != stored.digest or confirm is not True:
                 raise StoreError("review and confirm the exact plan digest")
+            _check_plan_revision(db, identifier)
             if stored.approval:
                 return stored
             approval = approve_plan(stored.plan, approved_by=approved_by, confirm=True)
@@ -227,6 +308,7 @@ class Store:
 
     def enqueue(self, identifier: UUID) -> tuple[JobRecord, ...]:
         with self.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             row = db.get(PlanRow, str(identifier))
             if not row:
                 raise StoreError("plan not found")
@@ -236,6 +318,7 @@ class Store:
             existing = db.scalars(select(JobRow).where(JobRow.plan_id == str(identifier))).all()
             if existing:
                 return tuple(_job(r) for r in existing)
+            _check_plan_revision(db, identifier)
             require_approved_plan(stored.plan, stored.approval)
             timestamp = _now()
             records = []

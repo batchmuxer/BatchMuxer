@@ -17,7 +17,8 @@ from alembic.config import Config
 from sqlalchemy import URL, create_engine
 
 from mux_core import migrations
-from mux_core.errors import StoreError
+from mux_core.drafts import DraftSettings
+from mux_core.errors import DraftConflict, StoreError
 from mux_core.execution import JobResult, Progress
 from mux_core.models import MediaAsset, MuxPlan, OutputJob, SourceSnapshot, Stream, TrackChoice
 from mux_core.scheduler import Scheduler
@@ -50,7 +51,7 @@ class StoreTests(unittest.TestCase):
         try:
             self.assertEqual(other.get_plan(self.plan.id),saved)
             with other.engine.connect() as conn:
-                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(),"0002")
+                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(),"0003")
         finally:
             other.close()
 
@@ -83,12 +84,37 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(claimed.id, run_id)
             self.assertEqual(claimed.state, "running")
             with reopened.engine.connect() as conn:
-                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0002")
+                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0003")
                 self.assertIn("uq_active_output", {
                     row.name for row in conn.exec_driver_sql("PRAGMA index_list('jobs')")
                 })
         finally:
             reopened.close()
+
+    def test_draft_edits_cannot_enqueue_old_approval_but_leave_queued_jobs(self):
+        draft = self.store.create_draft(DraftSettings(name="Draft", kind="movie"))
+        plan = self.store.save_plan(self.plan, draft=draft)
+        self.store.approve(self.plan.id, digest=plan.digest, approved_by="operator", confirm=True)
+        same = self.store.update_draft(draft.id, 1, draft.settings)
+        self.assertEqual(same, draft)
+
+        edited = draft.settings.model_copy(update={"destination": self.root / "second"})
+        updated = self.store.update_draft(draft.id, 1, edited)
+        self.assertEqual(updated.revision, 2)
+        with self.assertRaises(DraftConflict):
+            self.store.enqueue(self.plan.id)
+        with self.assertRaises(DraftConflict):
+            self.store.approve(self.plan.id, digest=plan.digest, approved_by="operator", confirm=True)
+        with self.assertRaises(DraftConflict):
+            self.store.update_draft(draft.id, 1, draft.settings)
+
+        new_plan = self.plan.model_copy(update={"id": uuid4()})
+        saved = self.store.save_plan(new_plan, draft=updated)
+        self.store.approve(new_plan.id, digest=saved.digest, approved_by="operator", confirm=True)
+        queued = self.store.enqueue(new_plan.id)
+        self.store.update_draft(draft.id, 2, draft.settings)
+        self.assertEqual(self.store.enqueue(new_plan.id), queued)
+        self.assertEqual(self.store.claim().id, queued[0].id)
 
     def test_unapproved_and_wrong_digest_reject(self):
         self.store.save_plan(self.plan)
@@ -183,6 +209,55 @@ def test_media_browser_lists_only_authorized_regular_entries(tmp_path):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"media tools unavailable")
 class ApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_draft_source_groups_and_plan_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            media = root / "media"
+            media.mkdir()
+            nested = media / "subdirectory"
+            nested.mkdir()
+            source = media / "movie.mkv"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "color=black:s=64x48:r=5", "-t", "0.6", "-c:v", "ffv1", str(source)], check=True, timeout=15)
+            (nested / "unused.mkv").hardlink_to(source)
+            token = "test-token-long-enough"
+            settings = Settings(token=token, roots=(media,), data_dir=root / "state")
+            app = create_app(settings)
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                             headers={"Authorization": f"Bearer {token}"}) as client:
+                    draft = (await client.post("/api/drafts", json={"name": "Draft", "kind": "movie", "sources": [
+                        {"label": "Main video", "paths": [str(media)], "recursive": False}],
+                        "destination": str(media / "output")})).json()
+                    url = f"/api/drafts/{draft['id']}"
+                    inspected = (await client.post(url + "/inspect", json={"revision": 1})).json()
+                    report = inspected["inspection"]
+                    self.assertEqual([entry["path"] for entry in report["session"]["sources"]], [str(source)])
+                    self.assertEqual(inspected["draft"]["settings"]["sources"][0]["id"], draft["settings"]["sources"][0]["id"])
+                    template = (await client.post("/api/templates", json={"name": "Video", "session_id": report["session"]["id"],
+                        "choices": [{"source_path": str(source), "stream_index": 0, "kind": "video"}]})).json()
+                    selection = inspected["draft"]["settings"]
+                    selection["template_id"] = template["id"]
+                    revised = await client.post(url + "/revise", json={"revision": 2, "settings": selection})
+                    self.assertEqual(revised.status_code, 200, revised.text)
+                    stored = await client.post(url + "/plan", json={"revision": 3})
+                    self.assertEqual(stored.status_code, 200, stored.text)
+                    plan = stored.json()
+                    endpoint = f"/api/plans/{plan['plan']['id']}"
+                    approve = {"digest": plan["digest"], "confirm": True, "approved_by": "operator"}
+                    self.assertEqual((await client.post(endpoint + "/approve", json=approve)).status_code, 200)
+                    selection["pattern"] = "Revised"
+                    self.assertEqual((await client.post(url + "/revise", json={"revision": 3,"settings": selection})).status_code, 200)
+                    self.assertEqual((await client.post(endpoint + "/enqueue")).status_code, 409)
+                    self.assertEqual((await client.post(url + "/plan", json={"revision": 3})).status_code, 409)
+                    self.assertFalse((media / "output").exists())
+            reopened = Store(settings.data_dir / "batchmuxer.sqlite")
+            try:
+                self.assertEqual(reopened.drafts()[0].revision, 4)
+                self.assertEqual(reopened.drafts()[0].settings.pattern, "Revised")
+            finally:
+                reopened.close()
+
     async def test_authenticated_pipeline_and_cancellation(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d).resolve()
