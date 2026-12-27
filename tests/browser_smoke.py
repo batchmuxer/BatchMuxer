@@ -68,7 +68,8 @@ def main():
                     expect(page.get_by_role("heading",name="Connect to your workspace")).to_be_visible()
                     page.get_by_label("Access token").fill(token)
                     page.get_by_role("button",name="Connect",exact=True).click()
-                    expect(page.get_by_role("heading",name="Sources & matching")).to_be_visible(timeout=15000)
+                    expect(page.get_by_role("heading",name="Home / Sessions")).to_be_visible(timeout=15000)
+                    page.get_by_role("navigation",name="Workspaces").get_by_role("button",name="Sources",exact=True).click()
                     page.get_by_label("Session name").fill("Demo")
                     page.get_by_role("button",name="Movie",exact=True).click()
                     page.get_by_label("Media paths").fill(str(source))
@@ -91,7 +92,7 @@ def main():
                     expect(page.get_by_role("button",name="Enqueue approved jobs")).to_be_visible(timeout=15000)
                     screenshot("plan")
                     page.get_by_role("button",name="Enqueue approved jobs").click()
-                    expect(page.get_by_role("heading",name="Job queue")).to_be_visible(timeout=15000)
+                    expect(page.get_by_role("heading",name="Queue",exact=True)).to_be_visible(timeout=15000)
                     try:
                         expect(page.get_by_text("succeeded",exact=True)).to_be_visible(timeout=30000)
                     except Exception:

@@ -16,11 +16,11 @@ describe('BatchMuxer app', () => {
     render(<App/>);
     fireEvent.change(screen.getByLabelText('Access token'),{target:{value:'test-token-long-enough'}});
     fireEvent.click(screen.getByRole('button',{name:'Connect',exact:true}));
-    await screen.findByRole('heading',{name:'Sources & matching'});
+    await screen.findByRole('heading',{name:'Home / Sessions'});
     expect(screen.getByText('No sessions yet')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button',{name:/Track selection/}));
+    fireEvent.click(screen.getByRole('button',{name:'Multiplexer',exact:true}));
     expect(screen.getByText('No active session')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button',{name:/Job queue/}));
+    fireEvent.click(screen.getByRole('button',{name:'Queue',exact:true}));
     expect(screen.getByText('No queued jobs')).toBeTruthy();
   });
 
@@ -39,7 +39,8 @@ describe('BatchMuxer app', () => {
     render(<App/>);
     fireEvent.change(screen.getByLabelText('Access token'),{target:{value:process.env.BATCHMUXER_TEST_TOKEN}});
     fireEvent.click(screen.getByRole('button',{name:'Connect',exact:true}));
-    await screen.findByRole('heading',{name:'Sources & matching'},{timeout:15000});
+    await screen.findByRole('heading',{name:'Home / Sessions'},{timeout:15000});
+    fireEvent.click(screen.getByRole('button',{name:'Sources',exact:true}));
     fireEvent.change(screen.getByLabelText('Session name'),{target:{value:'Demo'}});
     fireEvent.click(screen.getByRole('button',{name:'Movie',exact:true}));
     fireEvent.change(screen.getByLabelText(/Media paths/),{target:{value:process.env.BATCHMUXER_TEST_SOURCE}});
@@ -59,7 +60,7 @@ describe('BatchMuxer app', () => {
     fireEvent.click(screen.getByLabelText(/I reviewed the exact output paths/));
     await clickWhenReady('Approve exact plan');
     await clickWhenReady('Enqueue approved jobs');
-    await screen.findByRole('heading',{name:'Job queue'},{timeout:15000});
+    await screen.findByRole('heading',{name:'Queue'},{timeout:15000});
     expect(await screen.findByText('succeeded',{exact:true},{timeout:30000})).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'View log'}));
     expect(await screen.findByRole('dialog',{name:'Job log'})).toBeTruthy();

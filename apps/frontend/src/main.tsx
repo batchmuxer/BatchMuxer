@@ -4,15 +4,11 @@ import type { FormEvent, ReactNode } from 'react';
 import { Api, exportJson } from './api';
 import { basename, episodeLabel, sizeLabel } from './types';
 import type { Acquisition, Choice, Config, Group, Inspection, Issue, Job, Kind, Metadata, Preview, StoredPlan, Stream, Template, Tool } from './types';
+import { ServerBrowser } from './ServerBrowser';
+import { WorkspaceFrame } from './WorkspaceFrame';
+import type { View } from './WorkspaceFrame';
 import './styles.css';
 
-type View = 'sources' | 'tracks' | 'plan' | 'queue';
-const nav = [
-  {key:'sources' as View, title:'Sources & matching', subtitle:'Acquisition and sessions', icon:'folder'},
-  {key:'tracks' as View, title:'Track selection', subtitle:'Reference & overrides', icon:'tracks'},
-  {key:'plan' as View, title:'Plan & approval', subtitle:'Output and metadata', icon:'check'},
-  {key:'queue' as View, title:'Job queue', subtitle:'Progress and history', icon:'queue'},
-];
 function Icon({name, size=20}: {name:string;size?:number}) {
   const paths: Record<string, ReactNode> = {
     folder:<><path d="M3 7h7l2 2h9v11H3z"/><path d="M3 7V4h7l2 3"/></>,
@@ -40,16 +36,18 @@ const trackKey=(path:string,index:number)=>`${path}#${index}`;
 export function App() {
   const [api,setApi]=useState<Api|null>(null), [token,setToken]=useState(''), [config,setConfig]=useState<Config|null>(null);
   const [tools,setTools]=useState<Tool[]>([]), [sessions,setSessions]=useState<Inspection[]>([]), [templates,setTemplates]=useState<Template[]>([]), [plans,setPlans]=useState<StoredPlan[]>([]), [jobs,setJobs]=useState<Job[]>([]);
-  const [view,setView]=useState<View>('sources'), [busy,setBusy]=useState(''), [error,setError]=useState(''), [notice,setNotice]=useState('');
+  const [view,setView]=useState<View>('home'), [busy,setBusy]=useState(''), [error,setError]=useState(''), [notice,setNotice]=useState('');
   const [session,setSession]=useState<Inspection|null>(null), [template,setTemplate]=useState<Template|null>(null), [preview,setPreview]=useState<Preview|null>(null), [plan,setPlan]=useState<StoredPlan|null>(null);
   const [name,setName]=useState(''), [kind,setKind]=useState<Kind>('series'), [paths,setPaths]=useState(''), [matchOptions,setMatchOptions]=useState('');
   const [acqMode,setAcqMode]=useState<'archive'|'url'>('archive'), [acqSource,setAcqSource]=useState(''), [workspace,setWorkspace]=useState(''), [filename,setFilename]=useState(''), [networkConsent,setNetworkConsent]=useState(false), [acquisition,setAcquisition]=useState<Acquisition|null>(null);
   const [groupIndex,setGroupIndex]=useState(0), [choices,setChoices]=useState<Record<string,Choice>>({}), [templateName,setTemplateName]=useState('Reference tracks'), [importTemplate,setImportTemplate]=useState(''), [overrides,setOverrides]=useState('');
   const [outputDir,setOutputDir]=useState(''), [pattern,setPattern]=useState(''), [metaTitle,setMetaTitle]=useState(''), [year,setYear]=useState(''), [metadata,setMetadata]=useState<Metadata|null>(null), [tvmazeId,setTvmazeId]=useState(''), [attachments,setAttachments]=useState('');
   const [approver,setApprover]=useState('Local operator'), [confirmed,setConfirmed]=useState(false), [log,setLog]=useState<{title:string;text:string}|null>(null);
+  const [browser, setBrowser] = useState<'sources' | 'destination' | null>(null);
+  const [recursive, setRecursive] = useState(true);
   const group:Group|undefined=session?.matches.groups[groupIndex];
   const activeJobs=jobs.filter(j=>j.state==='queued'||j.state==='running').length;
-  const unavailable=tools.filter(t=>!t.available);
+  const issues = session ? [...session.matches.issues, ...session.warnings] : [];
   const selectedChoices=useMemo(()=>Object.values(choices),[choices]);
 
   async function action(label:string, fn:()=>Promise<void>) {
@@ -72,18 +70,49 @@ export function App() {
       if(!s.disposition.attached_pic&&(s.kind==='video'||s.kind==='audio'))init[trackKey(a.source.path,s.index)]=baseChoice(a.source.path,s);
     setChoices(init);
   }
-  function selectSession(report:Inspection) {
+  function selectSession(report:Inspection, inputPaths = report.session.sources.map(source => source.path)) {
     setSession(report);resetSelection();initGroup(report,0);setName(report.session.name);setKind(report.session.kind);
-    setPaths(report.session.sources.map(s=>s.path).join('\n'));setMetaTitle(report.session.name);setMetadata(null);setYear('');
+    setPaths(inputPaths.join('\n'));setMetaTitle(report.session.name);setMetadata(null);setYear('');
     setTemplateName(report.session.name+' tracks');
   }
   const clearPlan=()=>{setPlan(null);setConfirmed(false);};
+
+  function navigate(workspace: View) {
+    setView(workspace);
+    setError('');
+    setNotice('');
+  }
+
+  function addPaths(selected: string[]) {
+    setPaths(previous => [...new Set([...linePaths(previous), ...selected])].join('\n'));
+    clearPlan();
+  }
+
+  function setDestination(path: string) {
+    setOutputDir(path);
+    clearPlan();
+  }
+
+  function disconnect() {
+    setApi(null);
+    setConfig(null);
+    setSession(null);
+    setJobs([]);
+    setSessions([]);
+    setTemplates([]);
+    setPlans([]);
+    setView('home');
+    resetSelection();
+    setError('');
+  }
   async function connect(e:FormEvent) {
     e.preventDefault();
     await action('Connecting',async()=>{const client=new Api(token.trim());const cfg=await client.request<Config>('/api/config');await refresh(client);setConfig(cfg);setApi(client);setToken('');setWorkspace(cfg.roots[0]||'');setOutputDir(cfg.roots[0]?cfg.roots[0].replace(/[\\/]$/,'')+(cfg.roots[0].includes('\\')?'\\':'/')+'outputs':'');setNotice('Connected to local service');});
   }
   async function match(e:FormEvent) {e.preventDefault();if(!api)return;await action('Inspecting media',async()=>{
-    const result=await api.request<Inspection>('/api/sessions',{name,kind,paths:linePaths(paths),options:parseJson(matchOptions,{})});selectSession(result);await refresh(api);
+    const inputPaths = linePaths(paths);
+    const result=await api.request<Inspection>('/api/sessions',{name,kind,paths:inputPaths,recursive,options:parseJson(matchOptions,{})});selectSession(result, inputPaths);await refresh(api);
+    setView('matching');
     setNotice(result.matches.issues.length||result.warnings.length?'Review the matching issues before selecting tracks.':'Sources matched. Review reference tracks next.');
   });}
   async function acquire(e:FormEvent) {e.preventDefault();if(!api)return;await action('Acquiring media',async()=>{
@@ -101,7 +130,7 @@ export function App() {
   async function fetchMetadata() {if(!api||!session)return;await action('Resolving TVmaze metadata',async()=>{const result=await api.request<Metadata>('/api/metadata/resolve',{session_id:session.session.id,show_id:Number(tvmazeId),allow_network:true});setMetadata(result);setMetaTitle(result.title.title);setYear(result.title.year?.toString()||'');clearPlan();setNotice('TVmaze metadata loaded.');});}
   async function buildPlan(e:FormEvent) {e.preventDefault();if(!api)return;await action('Building plan',async()=>{
     const info={...metadata,title:{...(metadata?.title||{}),title:metaTitle||session?.session.name||'Untitled',year:year?Number(year):null}};
-    const result=await api.request<StoredPlan>('/api/plans',{...previewPayload(),output_dir:outputDir,pattern:pattern||null,metadata:info,attachments:parseJson(attachments,[])});setPlan(result);setConfirmed(false);await refresh(api);setNotice('Immutable plan created. Review it before approval.');
+    const result=await api.request<StoredPlan>('/api/plans',{...previewPayload(),output_dir:outputDir,pattern:pattern||null,metadata:info,attachments:parseJson(attachments,[])});setPlan(result);setConfirmed(false);await refresh(api);setView('review');setNotice('Immutable plan created. Review it before approval.');
   });}
   async function approve() {if(!api||!plan)return;await action('Approving plan',async()=>{const result=await api.request<StoredPlan>(`/api/plans/${plan.plan.id}/approve`,{digest:plan.digest,approved_by:approver,confirm:confirmed});setPlan(result);await refresh(api);setNotice('Exact plan approved.');});}
   async function enqueue() {if(!api||!plan)return;await action('Queueing jobs',async()=>{await api.request<Job[]>(`/api/plans/${plan.plan.id}/enqueue`,{});await refresh(api);setView('queue');setNotice('Approved jobs submitted to queue.');});}
@@ -110,39 +139,126 @@ export function App() {
 
   if(!api||!config) return <main className="connect-page"><div className="connect-brand"><div className="brand-mark"><span/><span/><span/></div><strong>BatchMuxer</strong></div><div className="connect-card"><div className="connect-orbit"><Icon name="tracks" size={40}/></div><h1>Connect to your workspace</h1><p>Enter the access token configured for your local BatchMuxer service.</p><form onSubmit={connect}><Field label="Access token"><input type="password" value={token} onChange={e=>setToken(e.target.value)} autoComplete="off" required autoFocus placeholder="BATCHMUXER_TOKEN"/></Field>{error&&<div className="error" role="alert">{error}</div>}<button className="primary wide" disabled={!!busy||!token}>{busy||'Connect'} <Icon name="arrow"/></button></form><small>Media stays on your authorized filesystem. No account or cloud upload is required.</small></div></main>;
 
-  return <div className="app-shell">
-    <aside className="sidebar">
-      <div className="brand"><div className="brand-mark"><span/><span/><span/></div><div><strong>BatchMuxer</strong><small>Media workspace</small></div></div>
-      <nav aria-label="Workflow">{nav.map(n=><button key={n.key} className={`nav-item ${view===n.key?'active':''}`} onClick={()=>{setView(n.key);setError('');setNotice('');}}><Icon name={n.icon}/><span><strong>{n.title}</strong><small>{n.subtitle}</small></span>{n.key==='queue'&&activeJobs>0&&<b>{activeJobs}</b>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="connection"><i/> Local service connected</div><span>{config.workers} worker{config.workers===1?'':'s'} · {config.roots.length} media root{config.roots.length===1?'':'s'}</span><button className="disconnect" onClick={()=>{setApi(null);setConfig(null);setSession(null);setJobs([]);setSessions([]);setTemplates([]);setPlans([]);resetSelection();setError('');}}><Icon name="logout" size={16}/> Disconnect</button></div>
-    </aside>
-    <main className="main">
-      <header className="topbar"><div><span className="breadcrumb">Workspace / {nav.find(n=>n.key===view)?.title}</span><h1>{nav.find(n=>n.key===view)?.title}</h1></div><div className="top-actions"><Badge tone="green"><i className="dot"/> Copy-only video</Badge><button className="icon-button" aria-label="Refresh workspace" title="Refresh workspace" onClick={()=>action('Refreshing',()=>refresh(api))}><Icon name="refresh"/></button></div></header>
-      {busy&&<div className="loading" role="status"><span className="spinner"/>{busy}…</div>}
-      {error&&<div className="error" role="alert">{error}<button onClick={()=>setError('')} aria-label="Dismiss error">×</button></div>}
-      {notice&&<div className="notice" role="status">{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notification">×</button></div>}
-      {view==='sources'&&<>
-        <div className="summary-grid"><div className="metric"><span>Sessions</span><strong>{sessions.length}</strong><small>Saved on this service</small></div><div className="metric"><span>Available media tools</span><strong>{tools.length-unavailable.length}<em> / {tools.length}</em></strong><small>{unavailable.length?unavailable.map(t=>t.name).join(', ')+' missing':'All tools detected'}</small></div><div className="metric"><span>Active jobs</span><strong>{activeJobs}</strong><small>{jobs.filter(j=>j.state==='succeeded').length} outputs published</small></div></div>
-        <div className="columns"><Panel title="Create session" description="Assign files and folders to one movie or series."><form onSubmit={match} className="form">
-          <Field label="Session name"><input value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. My movie collection" required/></Field>
-          <div className="field"><span id="session-type-label">Session type</span><div className="segments" role="group" aria-labelledby="session-type-label">{(['movie','series'] as Kind[]).map(k=><button key={k} type="button" aria-pressed={kind===k} className={kind===k?'selected':''} onClick={()=>setKind(k)}>{k==='movie'?'Movie':'Series'}</button>)}</div></div>
-          <Field label="Media paths" hint="One absolute server-side file or folder path per line."><textarea rows={4} value={paths} onChange={e=>setPaths(e.target.value)} placeholder={config.roots[0]||'/media'} required/></Field>
-          <details><summary>Manual assignments & expected episodes</summary><Field label="Match options (JSON)"><textarea value={matchOptions} rows={5} onChange={e=>setMatchOptions(e.target.value)} placeholder={'{"assignments":[],"primaries":[],"expected_episodes":[]}'}/></Field></details>
-          <button className="primary" disabled={!!busy||!linePaths(paths).length}><Icon name="plus" size={17}/> Inspect & match</button>
-        </form></Panel>
-        <Panel title="Acquire media" description="Stage archives or authorized URLs in a new directory."><form onSubmit={acquire} className="form">
-          <div className="segments"><button type="button" className={acqMode==='archive'?'selected':''} onClick={()=>{setAcqMode('archive');setAcqSource('');}}>Archive</button><button type="button" className={acqMode==='url'?'selected':''} onClick={()=>{setAcqMode('url');setAcqSource('');}}>URL</button></div>
-          <Field label={acqMode==='archive'?'Archive file':'HTTP(S) URL'}><input value={acqSource} onChange={e=>setAcqSource(e.target.value)} placeholder={acqMode==='archive'?'/media/archive.zip':'https://…'} required/></Field>
-          {acqMode==='url'&&<><Field label="Destination filename"><input value={filename} onChange={e=>setFilename(e.target.value)} required/></Field><label className="check-row"><input type="checkbox" checked={networkConsent} onChange={e=>setNetworkConsent(e.target.checked)}/> I authorize this download.</label>{!config.allow_network&&<small className="muted">Network acquisition is disabled by service configuration.</small>}</>}
-          <Field label="Existing staging directory"><input value={workspace} onChange={e=>setWorkspace(e.target.value)} required/></Field>
-          <button className="secondary" disabled={!!busy||(acqMode==='url'&&(!config.allow_network||!networkConsent))}>Acquire</button>
-          {acquisition&&<div className="acq-result"><strong>{acquisition.files.length} staged files</strong><small>{acquisition.staging_path||'Local files'}</small><button type="button" className="link-button" onClick={()=>setPaths(acquisition.staging_path||acquisition.files.map(f=>f.path).join('\n'))}>Use in session <Icon name="arrow" size={15}/></button></div>}
-        </form></Panel></div>
-        <Panel title="Saved sessions" action={<span className="muted">{sessions.length} total</span>}>{sessions.length?<div className="session-list">{sessions.map(s=><button className={`session-row ${session?.session.id===s.session.id?'chosen':''}`} key={s.session.id} onClick={()=>selectSession(s)}><span className="file-icon"><Icon name="folder"/></span><div><strong>{s.session.name}</strong><small>{s.session.kind} · {s.session.sources.length} sources · {s.matches.groups.length} groups</small></div><Badge tone={s.matches.issues.length||s.warnings.length?'amber':'green'}>{s.matches.issues.length||s.warnings.length?'Review':'Matched'}</Badge><Icon name="arrow" size={16}/></button>)}</div>:<Empty title="No sessions yet" body="Inspect media paths to start your first movie or series session."/>}</Panel>
-        {session&&<Panel title={session.session.name} description="Review matched groups and primary sources before creating your reference template." action={<button className="primary" onClick={()=>setView('tracks')}>Select tracks <Icon name="arrow" size={17}/></button>}><Issues issues={[...session.matches.issues,...session.warnings]}/><div className="table-wrap"><table><thead><tr><th>Group</th><th>Primary video</th><th>Assets</th><th>Status</th></tr></thead><tbody>{session.matches.groups.map(g=><tr key={episodeLabel(g.episode)}><td>{episodeLabel(g.episode)}</td><td title={g.primary_path||''}>{g.primary_path?basename(g.primary_path):'Unresolved'}</td><td>{g.assets.length}</td><td><Badge tone={g.primary_path?'green':'amber'}>{g.primary_path?'Matched':'Review'}</Badge></td></tr>)}</tbody></table></div></Panel>}
-        <Panel title="External tools" description="Media capabilities detected on the server."><div className="tool-grid">{tools.map(t=><div key={t.name}><strong>{t.name}</strong><Badge tone={t.available?'green':'amber'}>{t.available?'Available':'Missing'}</Badge></div>)}</div></Panel>
+  return <WorkspaceFrame
+    view={view} onNavigate={navigate} onRefresh={() => action('Refreshing', () => refresh(api))}
+    onDisconnect={disconnect} sessionName={session?.session.name} destination={outputDir}
+    onDestination={setDestination} onReview={() => navigate(plan ? 'review' : 'output')}
+    onBrowse={() => { navigate('sources'); setBrowser('sources'); }} onBrowseDestination={() => setBrowser('destination')}
+    readiness={issues.length ? 'Matching needs review' : plan?.approval ? 'Plan approved' : plan ? 'Ready for approval' : session ? 'Session open' : 'No session'}
+    warnings={issues.length} episodeCount={session?.session.kind === 'series' ? session.matches.groups.length : null}
+    sourceCount={session?.session.sources.length ?? 0} activeJobs={activeJobs}
+  >
+      {busy && <div className="loading" role="status">{busy}…</div>}
+      {error && <div className="error" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
+      {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification">×</button></div>}
+      {view === 'home' && <>
+        <div className="row-actions"><button type="button" className="primary" onClick={() => {
+          setSession(null);
+          resetSelection();
+          setPaths('');
+          setName('');
+          setMatchOptions('');
+          setMetaTitle('');
+          setMetadata(null);
+          setYear('');
+          setView('sources');
+        }}>New session</button></div>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Session</th><th>Mode</th><th>Sources</th><th>Output groups</th><th>Status</th></tr></thead>
+            <tbody>{sessions.map(item => <tr key={item.session.id}>
+              <td><button className="link-button" type="button" onClick={() => {
+                if (session?.session.id !== item.session.id) selectSession(item);
+                navigate('matching');
+              }}>{item.session.name}</button></td>
+              <td>{item.session.kind}</td><td>{item.session.sources.length}</td><td>{item.matches.groups.length}</td>
+              <td>{item.matches.issues.length || item.warnings.length ? 'Needs review' : 'Matched'}</td>
+            </tr>)}</tbody>
+          </table>
+          {!sessions.length && <p className="empty">No sessions yet</p>}
+        </div>
+        <details className="tool-details"><summary>Media tools</summary>
+          <ul>{tools.map(tool => <li key={tool.name}>{tool.name} · {tool.available ? 'Available' : 'Missing'}</li>)}</ul>
+        </details>
       </>}
-      {view==='tracks'&&(!session?<Panel title="Choose a session"><Empty title="No active session" body="Create or select a session from Sources & matching."/><button className="primary" onClick={()=>setView('sources')}>Go to sources</button></Panel>:<>
+      {view === 'sources' && <div className="columns source-workspace">
+        <Panel title="Local files and directories">
+          <form className="form" onSubmit={match}>
+            <Field label="Session name"><input value={name} onChange={event => setName(event.target.value)} required /></Field>
+            <div className="segments" role="group" aria-label="Session mode">
+              {(['movie', 'series'] as Kind[]).map(mode => <button key={mode} type="button" aria-pressed={kind === mode}
+                onClick={() => setKind(mode)}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}
+            </div>
+            <Field label="Media paths" hint="Enter one file or directory path per line.">
+              <textarea rows={6} value={paths} onChange={event => { setPaths(event.target.value); clearPlan(); }} required />
+            </Field>
+            <label className="check-row"><input type="checkbox" checked={recursive} onChange={event => setRecursive(event.target.checked)} /> Scan subdirectories</label>
+            <div className="row-actions">
+              <button type="button" onClick={() => setBrowser('sources')}>Browse files or directories</button>
+              <button className="primary" disabled={!!busy || !linePaths(paths).length}>Inspect &amp; match</button>
+            </div>
+          </form>
+        </Panel>
+        <Panel title="Archives and URLs">
+          <form className="form" onSubmit={acquire} onDragOver={event => {
+            if (event.dataTransfer.types.includes('text/uri-list')) event.preventDefault();
+          }} onDrop={event => {
+            const url = event.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(value => /^https?:\/\//i.test(value));
+            if (!url) return;
+            event.preventDefault();
+            setAcqMode('url');
+            setAcqSource(url);
+          }}>
+            <div className="segments" role="group" aria-label="Acquisition method">
+              <button type="button" aria-pressed={acqMode === 'archive'} onClick={() => { setAcqMode('archive'); setAcqSource(''); }}>Archive</button>
+              <button type="button" aria-pressed={acqMode === 'url'} onClick={() => { setAcqMode('url'); setAcqSource(''); }}>Direct URL</button>
+            </div>
+            <Field label={acqMode === 'archive' ? 'Archive path' : 'Direct media or archive URL'}>
+              <input value={acqSource} onChange={event => setAcqSource(event.target.value)} required />
+            </Field>
+            {acqMode === 'url' && <>
+              <Field label="Destination filename"><input value={filename} onChange={event => setFilename(event.target.value)} required /></Field>
+              <label className="check-row"><input type="checkbox" checked={networkConsent} onChange={event => setNetworkConsent(event.target.checked)} /> Authorize download</label>
+              {!config.allow_network && <p className="muted">Network acquisition is disabled in the service configuration.</p>}
+            </>}
+            <Field label="Staging directory"><input value={workspace} onChange={event => setWorkspace(event.target.value)} required /></Field>
+            <div className="row-actions"><button disabled={!!busy || (acqMode === 'url' && (!config.allow_network || !networkConsent))}>
+              {acqMode === 'archive' ? 'Extract archive' : 'Download'}
+            </button></div>
+          </form>
+          {acquisition && <div className="acquisition-result">
+            <p>{acquisition.files.length} staged via {acquisition.method}</p>
+            <div className="row-actions">
+              <button type="button" onClick={() => addPaths(acquisition.staging_path ? [acquisition.staging_path] : acquisition.files.map(file => file.path))}>Add staged sources</button>
+              {acquisition.files.length === 1 && /\.(zip|7z|rar|tar|gz|bz2|xz)$/i.test(acquisition.files[0].path) &&
+                <button type="button" onClick={() => { setAcqMode('archive'); setAcqSource(acquisition.files[0].path); }}>Use downloaded archive</button>}
+            </div>
+          </div>}
+        </Panel>
+      </div>}
+      {view === 'matching' && (session ? <>
+        <div className="row-actions">
+          <button type="button" onClick={() => navigate('sources')}>Edit sources</button>
+          <button type="button" className="primary" onClick={() => navigate('tracks')}>Select tracks</button>
+        </div>
+        <Issues issues={issues} />
+        <div className="table-wrap"><table>
+          <thead><tr><th>{session.session.kind === 'series' ? 'Episode' : 'Movie'}</th><th>Primary video</th><th>Assets</th><th>Status</th></tr></thead>
+          <tbody>{session.matches.groups.map(group => <tr key={episodeLabel(group.episode)}>
+            <td>{group.episode ? episodeLabel(group.episode) : session.session.name}</td>
+            <td title={group.primary_path ?? undefined}>{group.primary_path ? basename(group.primary_path) : 'Unresolved'}</td>
+            <td>{group.assets.length}</td><td>{group.primary_path ? 'Matched' : 'Review'}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <details className="tool-details">
+          <summary>Advanced match options</summary>
+          <form className="form" onSubmit={match}>
+            <Field label="Import match options (JSON)"><textarea rows={4} value={matchOptions} onChange={event => setMatchOptions(event.target.value)} /></Field>
+            <button disabled={!!busy}>Reinspect sources</button>
+          </form>
+        </details>
+      </> : <p className="empty">Add files or directories in Sources to begin matching.</p>)}
+      {view==='tracks'&&(!session?<Panel title="Choose a session"><Empty title="No active session" body="Create or open a session from Home / Sessions."/><button className="primary" onClick={()=>setView('sources')}>Go to sources</button></Panel>:<>
         <div className="context-bar"><span className="muted">Active session</span><strong>{session.session.name}</strong><Badge>{session.session.kind}</Badge><button className="link-button" onClick={()=>setView('sources')}>Change</button></div>
         <Issues issues={[...session.matches.issues,...session.warnings]}/>
         <Panel title="Reference group" description="Select concrete tracks. The saved rules match semantic properties across episodes." action={<Badge tone="green">{selectedChoices.length} selected</Badge>}>
@@ -153,21 +269,68 @@ export function App() {
           <div className="inline-form"><Field label="Template name"><input value={templateName} onChange={e=>setTemplateName(e.target.value)}/></Field><button className="primary" disabled={!!busy||!group?.primary_path||!selectedChoices.some(c=>c.kind==='video')||!templateName.trim()} onClick={createTemplate}>Save reference template</button></div>
         </Panel>
         <Panel title="Batch template & overrides" description="Reuse a saved template or import its JSON representation."><div className="form"><Field label="Saved template"><select value={template?.id||''} onChange={e=>{setTemplate(templates.find(t=>t.id===e.target.value)||null);setPreview(null);clearPlan();}}><option value="">Select a template</option>{templates.filter(t=>t.template.kind===session.session.kind).map(t=><option key={t.id} value={t.id}>{t.template.name}</option>)}</select></Field>{template&&<div className="row-actions"><Badge tone="green">{template.template.rules.length} rules</Badge><button className="secondary" onClick={()=>exportJson(template.template,'template.json')}><Icon name="download" size={16}/> Export template</button></div>}<details><summary>Import template JSON</summary><Field label="Template JSON"><textarea value={importTemplate} onChange={e=>setImportTemplate(e.target.value)} rows={5}/></Field><button className="secondary" disabled={!!busy||!importTemplate.trim()} onClick={loadTemplate}>Import</button></details><Field label="Episode overrides (JSON)" hint="Optional exact-track replacement, omission or additional tracks."><textarea value={overrides} onChange={e=>{setOverrides(e.target.value);setPreview(null);clearPlan();}} rows={3} placeholder="[]"/></Field><button className="primary" disabled={!!busy||!template} onClick={resolvePreview}>Resolve batch selection</button></div></Panel>
-        {preview&&<Panel title="Selection preview" action={<Badge tone={preview.ready?'green':'amber'}>{preview.ready?'Ready to plan':'Review required'}</Badge>}><Issues issues={[...preview.match_issues,...preview.inspection_warnings,...preview.issues,...preview.selections.flatMap(s=>s.issues)]}/><div className="table-wrap"><table><thead><tr><th>Group</th><th>Tracks</th><th>Audio encodes</th><th>Status</th></tr></thead><tbody>{preview.selections.map(s=><tr key={episodeLabel(s.episode)}><td>{episodeLabel(s.episode)}</td><td>{s.tracks.length}</td><td>{s.tracks.filter(t=>t.action==='encode').length}</td><td><Badge tone={s.issues.length?'amber':'green'}>{s.issues.length?'Review':'Resolved'}</Badge></td></tr>)}</tbody></table></div><div className="row-actions"><button className="secondary" onClick={()=>exportJson(preview,'preview.json')}><Icon name="download" size={16}/> Export preview</button><button className="primary" disabled={!preview.ready} onClick={()=>setView('plan')}>Configure outputs <Icon name="arrow" size={16}/></button></div></Panel>}
+        {preview&&<Panel title="Selection preview" action={<Badge tone={preview.ready?'green':'amber'}>{preview.ready?'Ready to plan':'Review required'}</Badge>}><Issues issues={[...preview.match_issues,...preview.inspection_warnings,...preview.issues,...preview.selections.flatMap(s=>s.issues)]}/><div className="table-wrap"><table><thead><tr><th>Group</th><th>Tracks</th><th>Audio encodes</th><th>Status</th></tr></thead><tbody>{preview.selections.map(s=><tr key={episodeLabel(s.episode)}><td>{episodeLabel(s.episode)}</td><td>{s.tracks.length}</td><td>{s.tracks.filter(t=>t.action==='encode').length}</td><td><Badge tone={s.issues.length?'amber':'green'}>{s.issues.length?'Review':'Resolved'}</Badge></td></tr>)}</tbody></table></div><div className="row-actions"><button className="secondary" onClick={()=>exportJson(preview,'preview.json')}><Icon name="download" size={16}/> Export preview</button><button className="primary" disabled={!preview.ready} onClick={()=>setView('output')}>Configure outputs <Icon name="arrow" size={16}/></button></div></Panel>}
       </>)}
-      {view==='plan'&&<>
-        {session&&template?<Panel title="Output configuration" description="Build an immutable plan with exact destination paths and track parameters."><form className="form" onSubmit={buildPlan}><div className="context-bar"><strong>{session.session.name}</strong><Badge>{template.template.name}</Badge></div><div className="columns"><Field label="Title / series name"><input value={metaTitle} onChange={e=>{setMetaTitle(e.target.value);clearPlan();}} required/></Field><Field label="Release year (optional)"><input type="number" min={1800} max={9999} value={year} onChange={e=>{setYear(e.target.value);clearPlan();}}/></Field></div>{session.session.kind==='series'&&config.allow_network&&<details><summary>TVmaze metadata</summary><div className="inline-form"><Field label="TVmaze show ID"><input type="number" min={1} value={tvmazeId} onChange={e=>setTvmazeId(e.target.value)}/></Field><button type="button" className="secondary" disabled={!!busy||!tvmazeId} onClick={fetchMetadata}>Resolve via TVmaze</button></div></details>}<Field label="Output folder" hint="Must be inside an authorized media root."><input value={outputDir} onChange={e=>{setOutputDir(e.target.value);clearPlan();}} required/></Field><Field label="Filename format" hint="Tokens: {title}, {series}, {year_suffix}, {season:02d}, {episode:02d}, {episode_label}, {episode_title}"><input value={pattern} onChange={e=>{setPattern(e.target.value);clearPlan();}} placeholder={session.session.kind==='series'?'{series} - {episode_label}':'{title}{year_suffix}'}/></Field><details><summary>External attachments (JSON)</summary><Field label="Attachments"><textarea rows={3} value={attachments} onChange={e=>{setAttachments(e.target.value);clearPlan();}} placeholder={'[{"path":"/media/font.ttf","name":"font.ttf","mime_type":"font/ttf"}]'}/></Field></details><button className="primary" disabled={!!busy||!preview?.ready}>Generate reviewable plan</button>{!preview?.ready&&<span className="muted">Resolve batch selection in Track selection first.</span>}</form></Panel>:<Panel title="Create a plan"><Empty title="No active selection" body="Resolve a session's reference template before generating a plan, or review a saved plan below."/><button className="secondary" onClick={()=>setView('tracks')}>Go to track selection</button></Panel>}
+      {view === 'metadata' && (session ? <Panel title={session.session.kind === 'movie' ? 'Movie metadata' : 'Series metadata'}>
+        <div className="form">
+          <div className="columns">
+            <Field label="Title"><input value={metaTitle} onChange={event => { setMetaTitle(event.target.value); clearPlan(); }} /></Field>
+            <Field label="Release year"><input type="number" min={1800} max={9999} value={year}
+              onChange={event => { setYear(event.target.value); clearPlan(); }} /></Field>
+          </div>
+          {session.session.kind === 'series' && config.allow_network && <div className="inline-form">
+            <Field label="TVmaze show ID"><input type="number" min={1} value={tvmazeId} onChange={event => setTvmazeId(event.target.value)} /></Field>
+            <button type="button" disabled={!!busy || !tvmazeId} onClick={fetchMetadata}>Resolve via TVmaze</button>
+          </div>}
+        </div>
+      </Panel> : <p className="empty">Open a session to edit metadata.</p>)}
+      {view === 'output' && (session && template ? <Panel title="Output configuration">
+        <form className="form" onSubmit={buildPlan}>
+          <Field label="Filename format" hint="Tokens include {title}, {series}, {year_suffix}, {season:02d}, {episode:02d}, and {episode_title}.">
+            <input value={pattern} onChange={event => { setPattern(event.target.value); clearPlan(); }}
+              placeholder={session.session.kind === 'series' ? '{series} - {episode_label}' : '{title}{year_suffix}'} />
+          </Field>
+          <details><summary>Import external attachments (JSON)</summary>
+            <Field label="External attachments"><textarea rows={3} value={attachments} onChange={event => { setAttachments(event.target.value); clearPlan(); }} /></Field>
+          </details>
+          <div className="row-actions">
+            <button type="button" onClick={() => navigate('metadata')}>Edit metadata</button>
+            <button className="primary" disabled={!!busy || !preview?.ready || !outputDir.trim()}>Generate reviewable plan</button>
+          </div>
+          {!preview?.ready && <p className="muted">Resolve batch selection in Multiplexer first.</p>}
+        </form>
+      </Panel> : <p className="empty">Resolve a session’s track selection before generating an output plan.</p>)}
+      {view === 'review' && <>
         {plans.length>0&&<Panel title="Saved plans"><Field label="Select a stored plan"><select value={plan?.plan.id||''} onChange={e=>{setPlan(plans.find(p=>p.plan.id===e.target.value)||null);setConfirmed(false);}}><option value="">Choose plan</option>{plans.map(p=><option value={p.plan.id} key={p.plan.id}>{basename(p.plan.jobs[0].output_path)} · {p.plan.jobs.length} job(s) · {p.approval?'Approved':'Draft'}</option>)}</select></Field></Panel>}
+        {!plan && <p className="empty">Generate a plan in Output or select a saved plan to review.</p>}
         {plan&&<Panel title="Review exact plan" description="No encoding or muxing occurs until you explicitly approve and enqueue this plan." action={<Badge tone={plan.approval?'green':'amber'}>{plan.approval?'Approved':'Awaiting approval'}</Badge>}><div className="digest"><span>SHA-256 digest</span><code>{plan.digest}</code></div>{plan.plan.jobs.map(j=><div className="plan-job" key={j.id}><div><strong>{basename(j.output_path)}</strong><small title={j.output_path}>{j.output_path}</small></div><details><summary>{j.tracks.length} tracks · {j.tracks.filter(t=>t.action==='encode').length} encode</summary><div className="table-wrap"><table><thead><tr><th>Input / stream</th><th>Kind</th><th>Action</th><th>Metadata</th></tr></thead><tbody>{j.tracks.map((t,i)=><tr key={i}><td>{basename(t.source_path)} #{t.stream_index}</td><td>{t.kind}</td><td>{t.action==='copy'?'Copy':t.audio_codec}</td><td>{[t.language,t.title,t.default===null?null:`Default: ${t.default?'yes':'no'}`,t.forced===null?null:`Forced: ${t.forced?'yes':'no'}`].filter(Boolean).join(' · ')||'Preserve'}</td></tr>)}</tbody></table></div>{j.title&&<p className="plan-meta"><strong>Container title:</strong> {j.title}</p>}{j.tags.length>0&&<div className="plan-meta">{j.tags.map(tag=><div key={tag.name}><strong>{tag.name}:</strong> {tag.value}</div>)}</div>}{j.attachments.length>0&&<div className="plan-meta"><strong>External attachments</strong>{j.attachments.map(a=><div key={a.name}>{a.name} · {a.mime_type} · {a.source.path}</div>)}</div>}</details></div>)}<div className="row-actions"><button className="secondary" onClick={()=>exportJson(plan.plan,'mux-plan.json')}><Icon name="download" size={16}/> Export plan</button></div>{!plan.approval?<div className="approval-box"><Field label="Approved by"><input value={approver} onChange={e=>setApprover(e.target.value)}/></Field><label className="check-row"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact output paths and track choices in this plan.</label><button className="primary" disabled={!!busy||!confirmed||!approver.trim()} onClick={approve}>Approve exact plan</button></div>:<div className="approval-box"><Badge tone="green">Approved by {plan.approval.approved_by}</Badge><button className="primary" disabled={!!busy} onClick={enqueue}>Enqueue approved jobs <Icon name="arrow" size={16}/></button></div>}</Panel>}
       </>}
-      {view==='queue'&&<>
-        <div className="summary-grid"><div className="metric"><span>Active</span><strong>{activeJobs}</strong><small>Queued or running</small></div><div className="metric"><span>Published</span><strong>{jobs.filter(j=>j.state==='succeeded').length}</strong><small>Validated outputs</small></div><div className="metric"><span>Attention</span><strong>{jobs.filter(j=>j.state==='failed'||j.state==='cancelled').length}</strong><small>Failed or cancelled</small></div></div>
-        <Panel title="Job history" description="Jobs update automatically while this page is open." action={<button className="secondary" onClick={()=>action('Refreshing queue',async()=>setJobs(await api.request<Job[]>('/api/jobs')))}><Icon name="refresh" size={16}/> Refresh</button>}>{jobs.length?<div className="job-list">{jobs.map(j=><article key={j.id} className="job"><div className="job-head"><div><strong>{basename(j.output_path)}</strong><small title={j.output_path}>{j.output_path}</small></div><Badge tone={j.state==='succeeded'?'green':j.state==='failed'?'red':j.state==='running'?'green':'neutral'}>{j.state}</Badge></div><div className="progress-track"><div style={{width:`${j.progress}%`}} className={j.state==='failed'?'failed':''}/></div><div className="job-detail"><span>{j.stage} · {j.message}</span><strong>{j.progress}%</strong></div>{j.error&&<p className="job-error">{j.error}</p>}{j.result?.warning&&<p>{j.result.warning}</p>}<div className="row-actions">{j.result?.size_bytes&&<small>{sizeLabel(j.result.size_bytes)}</small>}<button className="secondary" onClick={()=>showLog(j)}>View log</button>{(j.state==='queued'||j.state==='running')&&<button className="danger" disabled={j.cancel_requested||!!busy} onClick={()=>cancelJob(j.id)}>{j.cancel_requested?'Cancelling…':'Cancel job'}</button>}</div></article>)}</div>:<Empty title="No queued jobs" body="Approve a plan and enqueue its jobs from Plan & approval."/>}</Panel>
-      </>}
-      <footer>BatchMuxer · Local-first Matroska authoring</footer>
-    </main>
+      {view === 'queue' && <div className="table-wrap">
+        <table className="queue-table">
+          <thead><tr><th>Output</th><th>State</th><th>Stage</th><th>Progress</th><th>Message</th><th>Actions</th></tr></thead>
+          <tbody>{jobs.map(job => <tr key={job.id}>
+            <td title={job.output_path}>{basename(job.output_path)}</td>
+            <td><Badge tone={job.state === 'succeeded' ? 'green' : job.state === 'failed' ? 'red' : 'neutral'}>{job.state}</Badge></td>
+            <td>{job.stage}</td>
+            <td><progress value={job.progress} max={100} aria-label={`Progress for ${basename(job.output_path)}`} /> {job.progress}%</td>
+            <td>{job.error || job.result?.warning || job.message}</td>
+            <td><div className="row-actions">
+              <button type="button" onClick={() => showLog(job)}>View log</button>
+              {(job.state === 'queued' || job.state === 'running') && <button type="button" className="danger"
+                disabled={job.cancel_requested || !!busy} onClick={() => cancelJob(job.id)}>{job.cancel_requested ? 'Cancelling…' : 'Cancel job'}</button>}
+            </div></td>
+          </tr>)}</tbody>
+        </table>
+        {!jobs.length && <p className="empty">No queued jobs</p>}
+      </div>}
+      {browser && <ServerBrowser api={api} foldersOnly={browser === 'destination'} onClose={() => setBrowser(null)}
+        onSelect={selected => {
+          if (browser === 'destination') setDestination(selected[0]);
+          else addPaths(selected);
+          setBrowser(null);
+        }} />}
     {log&&<div className="modal-backdrop" onClick={()=>setLog(null)}><section className="modal" role="dialog" aria-modal="true" aria-label="Job log" onClick={e=>e.stopPropagation()}><div className="panel-head"><h2>{log.title} · Log</h2><button className="icon-button" aria-label="Close log" onClick={()=>setLog(null)}>×</button></div><pre>{log.text}</pre></section></div>}
-  </div>;
+  </WorkspaceFrame>;
 }
 const rootElement=document.getElementById('root');
 if(rootElement) createRoot(rootElement).render(<StrictMode><App/></StrictMode>);
