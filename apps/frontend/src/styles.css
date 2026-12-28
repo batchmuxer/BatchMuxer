@@ -268,3 +268,6 @@ td small { display: block; }
 .plan-job > summary > span { margin-inline-start: .65rem; color: var(--muted); }
 .plan-job td > small { display: block; }
 .plan-job .plan-meta { overflow-wrap: anywhere; }
+
+.matroska-metadata { display: grid; gap: .5rem; min-width: 0; }
+.matroska-metadata .tag-value { white-space: pre-wrap; overflow-wrap: anywhere; }

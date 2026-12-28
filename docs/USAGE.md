@@ -16,12 +16,15 @@ Use **Home / Sessions** to reopen a saved draft, or **Session → Save session**
 
 Use **Extract archive** for a local archive path, or **Direct URL** to stage a media file or archive. For an archive URL, select **Extract after download** to run both stages in one job. **Acquisition tasks** appears in Sources and Queue with progress and cancel controls. Use **Add staged sources** to add a completed acquisition to the active session.
 
-In **Multiplexer**, filter the reference episode’s tracks by kind, language, title or codec. Select a track to edit its settings. After saving a reference template, resolve the batch selection. If an optional track is absent in some episodes, use **Omit where missing** alongside its template rule, then resolve again. Use **Output** to preview each path before building the approval plan. For a nested series layout, select **Show and season folders** or enter a relative directory template such as `{show}/Season {season:02}`.
+In **Multiplexer**, use **Clear output tracks** to start from an empty selection or **Use highlighted only** to keep just the highlighted rows. Each source has its own track group. A reference template can contain only audio, only subtitles, video, or a combination. Select any episode as the reference and use the properties panel to edit names, language, flags, sync delay, and audio processing. Use **Omit where missing** for an optional track, then resolve the batch again.
 
-- **Sources:** assign a movie or series, inspect files/folders and review match warnings. Use match-options JSON for explicit manual corrections (see Phase 2 workflow).
-- **Track selection:** choose one reference group, select desired video/audio/subtitles/attachment tracks and configure titles, languages and flags. The audio action is copy or one of eight encoders. Video is never encoded. Save a reference template. Choose an existing template or import JSON and review the resolved preview. Per-episode override JSON is described in the Phase 2 workflow guide.
-- **Plan:** configure manual metadata, optional TVmaze series details, filename tokens and external attachment JSON. Defaults are movie title + optional year, or series name + episode label. Review the exact digest, paths, tracks, flags and metadata. Check the confirmation box and approve the exact plan. Enqueue is a separate action.
-- **Queue:** observe persisted states and progress, cancel a pending/running job, view the job log. Closing the browser does not interrupt the service.
+**Ambiguous tracks by season** offers **Ask me**, **Prefer a named source**, **Take the first match**, or **Omit the ambiguous track**. First match uses source path and then FFprobe stream index, in ascending order. Preferred-source ties still need an episode override. An explicit episode override takes priority. Review shows automatic choices and omissions. An episode needs at least one output media track.
+
+In **Metadata**, set the Matroska container title independently of the naming title. Add, replace, omit, or restore global MKV tags. In series mode, select an episode to override its title, description, or tags. In movie mode, select a source to import its metadata and edit it before review.
+
+In **Output**, choose **Matroska file** for one MKV per movie or episode, including audio-only or subtitle-only MKVs. Choose **Standalone audio and subtitle files** to extract selected audio, subtitles, or both as individual files. The codec determines each extension. A single saved template can be used with either output type. Choose Matroska to carry MKV tags, flags, attachments, and sync offsets. Some codecs, including VobSub, currently require Matroska output. A nested layout can use `{series}/Season {season:02}`. The `{series}` token reads the series title from Metadata.
+
+Click **Review outputs** to inspect paths, exact stream IDs, properties, metadata, and season decisions. Approve the exact plan and enqueue it as separate actions. **Queue** shows persisted progress, logs, and cancellation. Closing the browser leaves the service running.
 
 ## CLI
 
@@ -36,6 +39,8 @@ uv run batchmuxer template-create matches.json --choices choices.json --name "My
 uv run batchmuxer preview matches.json template.yaml > preview.json
 uv run batchmuxer plan matches.json preview.json --output-dir /path/to/new-outputs > plan.json
 ```
+
+Add `--standalone` to the plan command to write individual files. Use `--standalone-tracks audio` or `--standalone-tracks subtitle` to extract only that kind. Supply season policies with `batchmuxer preview --season-policies policies.json`. Each entry has a `season` and an `action` of `ask`, `prefer_source`, `first`, or `omit`. The preferred source action also takes a `source_label`, absolute `preferred_paths`, and optional `excluded_paths`.
 
 Review the entire plan JSON before running the next two commands. Approval is bound to the canonical plan digest, not just its filename.
 

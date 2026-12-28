@@ -54,7 +54,7 @@ describe('BatchMuxer app', () => {
     await clickWhenReady('Resolve batch selection');
     await screen.findByText('Ready to plan',{exact:true},{timeout:15000});
     fireEvent.click(screen.getByRole('button',{name:'Configure outputs'}));
-    await clickWhenReady('Generate reviewable plan');
+    await clickWhenReady('Review outputs');
     await screen.findByRole('heading',{name:'Review exact plan'},{timeout:15000});
     const approve=screen.getByRole('button',{name:'Approve exact plan'});
     expect((approve as HTMLButtonElement).disabled).toBe(true);

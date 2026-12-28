@@ -19,7 +19,7 @@ BatchMuxer is a local-first, batch Matroska authoring tool. A user builds a movi
 | Desktop (Windows/Linux) | Tauri; reuse web UI |
 | Tooling | uv workspace, Pytest |
 | Acquisition | Local files/folders, Aria2 for URLs, 7-Zip for archives |
-| Media | FFprobe for stream metadata, FFmpeg for optional audio encoding, MKVMerge for final Matroska mux |
+| Media | FFprobe for stream metadata, FFmpeg for audio encoding and exact-stream extraction, MKVMerge for final Matroska assembly |
 | Distribution | Python library/CLI, headless server, Docker, Windows/Linux desktop |
 
 Desktop, web and CLI must share the engine; do not implement separate mux logic in clients.
@@ -41,6 +41,8 @@ flowchart TD
  QUEUE --> ENCODE[Optional audio encode]
  ENCODE --> MUX[MKVMerge]
  QUEUE --> MUX
+ QUEUE --> EXTRACT[Standalone audio or subtitle output]
+ EXTRACT --> VERIFY
  MUX --> VERIFY[Validate temporary output]
  VERIFY --> COMMIT[Atomic output commit / artifacts]
  CORE --> STORE[SQLite persistence]
@@ -84,7 +86,7 @@ All boundaries above are implemented at MVP level. The checkpoints document actu
 
 - Local discovery skips symlink/junction traversal. Network acquisition requires explicit opt-in; external archives/downloads stage in fresh directories without altering originals. ZIP and HTTP(S) have native fallbacks, and 7-Zip writes individual member data through bounded stdout.
 - Identify a source with its resolved absolute path, size and nanosecond modification timestamp. This is a change-detection fingerprint, not a cryptographic file-content hash.
-- Track identities are pairs of source path and FFprobe stream index. Do not assume these indices are MKVMerge track IDs.
+- Track identities pair a source path with an FFprobe stream index. MKVMerge track IDs resolve independently. If several MKVMerge IDs match one selected stream, FFmpeg can isolate that stream by index with stream copy before assembly.
 - An approved plan carries a SHA-256 digest of canonical plan JSON. Any changed plan must be reapproved; approval is an integrity binding, not user authentication or a signature.
 - Validate output paths, duplicate output/track identities, and stale source snapshots. The executor repeats checks before running, uses temporary output and publishes with an atomic no-replacement hard link.
 - No shell interpolation; external tool calls pass argument vectors, have timeouts, and collect errors.

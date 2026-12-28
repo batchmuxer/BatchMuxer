@@ -60,7 +60,7 @@ export function EpisodeOverrides({ inspection, rules, overrides, preview, onChan
         const override = current?.rules.find(edit => edit.rule_id === rule.id);
         const action = override ? (override.replacement ? trackKey(override.replacement.source_path, override.replacement.stream_index) : 'omit') : 'inherit';
         const label = rule.selector.title || [rule.selector.language, rule.selector.kind].filter(Boolean).join(' ');
-        const missing = rule.selector.kind !== 'video' ? preview?.selections.filter(item => item.issues.some(issue => issue.rule_id === rule.id && issue.code === 'missing_track')) ?? [] : [];
+        const missing = preview?.selections.filter(item => item.issues.some(issue => issue.rule_id === rule.id && issue.code === 'missing_track')) ?? [];
         return <tr key={rule.id}>
           <td>{label}<small>{rule.id}</small></td>
           <td><select aria-label={`Action for ${label} (${rule.id})`} value={action} onChange={event => {
@@ -72,7 +72,7 @@ export function EpisodeOverrides({ inspection, rules, overrides, preview, onChan
             } : value === 'omit' ? null : undefined));
           }}>
             <option value="inherit">Inherit</option>
-            {rule.selector.kind !== 'video' && <option value="omit">Omit in this episode</option>}
+            <option value="omit">Omit in this episode</option>
             {tracks.filter(track => track.track.kind === rule.selector.kind).map(item =>
               <option value={item.key} key={item.key}>{trackLabel(item.path, item.track)}</option>)}
           </select></td>

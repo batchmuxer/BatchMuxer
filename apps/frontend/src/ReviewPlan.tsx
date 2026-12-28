@@ -1,6 +1,6 @@
 import { exportJson } from './api';
-import { basename, trackKey } from './types';
-import type { AudioSettings, Choice, StoredPlan } from './types';
+import { basename, trackFlagLabels, trackKey } from './types';
+import type { AudioSettings, Choice, StoredPlan, TrackFlag } from './types';
 
 const audioLabels: Record<keyof AudioSettings, string> = {
   bitrate_kbps: 'Bitrate (kb/s)', quality: 'Quality or compression level', rate_control: 'Rate control',
@@ -9,10 +9,10 @@ const audioLabels: Record<keyof AudioSettings, string> = {
 };
 
 function trackSettings(track: Choice) {
-  const metadata = [track.language, track.title,
-    ...(['default', 'forced', 'commentary'] as const).flatMap(flag => {
+  const metadata = [track.language, track.title === '' ? 'Clear track name' : track.title,
+    ...(Object.keys(trackFlagLabels) as TrackFlag[]).flatMap(flag => {
       const value = track[flag];
-      return value == null ? [] : [`${flag[0].toUpperCase()}${flag.slice(1)} ${value ? 'yes' : 'no'}`];
+      return value == null ? [] : [`${trackFlagLabels[flag]} ${value ? 'yes' : 'no'}`];
     }),
     track.delay_ms == null ? null : `Delay ${track.delay_ms} ms`,
   ].filter(Boolean);
@@ -46,18 +46,19 @@ export function ReviewPlan({ stored, busy, approver, confirmed, onApprover, onCo
     {plan.jobs.map(job => <details className="plan-job" key={job.id} open={plan.jobs.length === 1 || undefined}>
       <summary>
         <strong>{basename(job.output_path)}</strong>
-        <span>{job.tracks.length} tracks · {job.tracks.filter(track => track.action === 'encode').length} encode</span>
+        <span>{job.extract ? 'Standalone' : 'Matroska'} · {job.tracks.length} {job.tracks.length === 1 ? 'track' : 'tracks'} · {job.tracks.filter(track => track.action === 'encode').length} encode</span>
       </summary>
       <p className="plan-meta" title={job.output_path}>{job.output_path}</p>
       <div className="table-wrap"><table aria-label={`Tracks for ${basename(job.output_path)}`}>
         <thead><tr><th scope="col">Order</th><th scope="col">Input / stream</th><th scope="col">Kind</th><th scope="col">Action</th><th scope="col">Settings</th></tr></thead>
         <tbody>{job.tracks.map((track, index) => <tr key={trackKey(track.source_path, track.stream_index)}>
           <td>{index + 1}</td><td title={track.source_path}>{basename(track.source_path)} #{track.stream_index}</td><td>{track.kind}</td>
-          <td>{track.action === 'copy' ? 'Copy' : `Encode ${track.audio_codec?.toUpperCase()}`}</td><td>{trackSettings(track)}</td>
+          <td>{track.action === 'copy' ? 'Copy' : `Encode ${track.audio_codec?.toUpperCase()}`}</td><td>{job.extract && !track.audio_settings ? 'Native file' : trackSettings(track)}</td>
         </tr>)}</tbody>
       </table></div>
-      {job.title && <p className="plan-meta"><strong>Container title</strong> {job.title}</p>}
+      {job.title !== null && <p className="plan-meta"><strong>Container title</strong> {job.title || 'Clear title'}</p>}
       {job.tags.length > 0 && <div className="plan-meta">{job.tags.map(tag => <div key={tag.name}><strong>{tag.name}</strong> {tag.value}</div>)}</div>}
+      {!!job.selection_notes?.length && <ul className="plan-meta">{job.selection_notes.map(note => <li key={note}>{note}</li>)}</ul>}
       {job.attachments.length > 0 && <div className="plan-meta"><strong>External attachments</strong>
         {job.attachments.map(item => <div key={item.name}>{item.name} · {item.mime_type} · {item.source.path}</div>)}
       </div>}

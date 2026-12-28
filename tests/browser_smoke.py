@@ -86,7 +86,7 @@ def main():
                     page.get_by_role("button",name="Resolve batch selection").click()
                     expect(page.get_by_text("Ready to plan",exact=True)).to_be_visible(timeout=15000)
                     page.get_by_role("button",name="Configure outputs").click()
-                    page.get_by_role("button",name="Generate reviewable plan").click()
+                    page.get_by_role("button",name="Review outputs").click()
                     expect(page.get_by_role("heading",name="Review exact plan")).to_be_visible(timeout=15000)
                     page.get_by_text("I reviewed the exact output paths and track choices in this plan.").click()
                     page.get_by_role("button",name="Approve exact plan").click()

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent, PointerEvent } from 'react';
-import type { Choice, Group, Inspection, Preview, Stream } from './types';
-import { basename, episodeLabel, trackKey } from './types';
+import type { Choice, Group, Inspection, Preview, Stream, TrackFlag } from './types';
+import { basename, episodeLabel, trackFlagLabels, trackKey } from './types';
 import { AudioControls } from './AudioControls';
 
 const selectableKinds = new Set(['video', 'audio', 'subtitle', 'attachment']);
@@ -41,7 +41,7 @@ function Divider({ label, size, onResize, reverse = false }: {
     }} />;
 }
 
-export function TrackWorkspace({ inspection, reference, choices, preview, onReference, onToggle, onEdit, onReorder }: {
+export function TrackWorkspace({ inspection, reference, choices, preview, onReference, onToggle, onEdit, onReorder, onUseOnly }: {
   inspection: Inspection;
   reference: number;
   choices: Record<string, Choice>;
@@ -50,6 +50,7 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
   onToggle: (path: string, stream: Stream) => void;
   onEdit: (keys: string[], patch: Partial<Choice>) => void;
   onReorder: (from: string, to: string) => void;
+  onUseOnly: (tracks: SourceTrack[]) => void;
 }) {
   const [episode, setEpisode] = useState(reference);
   const [selected, setSelected] = useState<string[]>([]);
@@ -90,7 +91,8 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
   const style = { '--episode-width': `${episodeWidth}px`, '--properties-width': `${propertyWidth}px` } as CSSProperties;
 
   function isUnresolved(item: Group) {
-    return !item.primary_path || inspection.matches.issues.some(issue => issue.episode && episodeLabel(issue.episode) === episodeLabel(item.episode))
+    return !item.assets.length || inspection.matches.issues.some(issue => !['ambiguous_primary', 'missing_video'].includes(issue.code ?? '')
+      && issue.episode && episodeLabel(issue.episode) === episodeLabel(item.episode))
       || !!preview?.selections.find(entry => episodeLabel(entry.episode) === episodeLabel(item.episode))?.issues.length;
   }
 
@@ -110,7 +112,7 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
     }
   }
 
-  function setFlag(flag: 'default' | 'forced' | 'commentary', value: string) {
+  function setFlag(flag: TrackFlag, value: string) {
     onEdit(editableTracks.map(item => item.key), { [flag]: value === '' ? null : value === 'true' });
   }
 
@@ -119,7 +121,7 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
       {series && <button type="button" aria-expanded={showEpisodes} onClick={() => setShowEpisodes(value => !value)}>Episodes</button>}
       <strong>{series ? episodeLabel(group?.episode ?? null) : inspection.session.name}</strong>
       {editable && series && <span className="badge green">Reference</span>}
-      {!editable && <button type="button" disabled={!group?.primary_path} onClick={() => { onReference(episode); setSelected([]); }}>Use as reference</button>}
+      {!editable && <button type="button" disabled={!tracks.length} onClick={() => { onReference(episode); setSelected([]); }}>Use as reference</button>}
       <div className="spacer" />
       <button type="button" aria-expanded={showProperties} onClick={() => setShowProperties(value => !value)}>Track properties</button>
     </div>
@@ -135,7 +137,7 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
     </aside>}
     {showLeft && <Divider label="Resize episode navigator" size={episodeWidth} onResize={value => resize(value, 'batchmuxer-episode-width', setEpisodeWidth)} />}
     <div className="track-center">
-      {!group?.primary_path && <p className="error">Resolve the primary video source in Matching.</p>}
+      {!tracks.length && <p className="muted">No selectable tracks in this group.</p>}
       <div className="row-actions track-filters">
         <label>Track type <select value={kind} onChange={event => setKind(event.target.value)}>
           <option value="">All</option>
@@ -155,7 +157,13 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
         })}</tbody>
       </table></div>
       {tracks.length > 0 && !visibleTracks.length && <p className="empty">No tracks match the filters.</p>}
-      <h2>Output track order</h2>
+      <div className="row-actions">
+        <h2>Output track order</h2>
+        {editable && <>
+          <button type="button" disabled={!active.length} onClick={() => onUseOnly(active)}>Use highlighted only</button>
+          <button type="button" disabled={!order.length} onClick={() => onUseOnly([])}>Clear output tracks</button>
+        </>}
+      </div>
       <ol className="output-tracks" aria-label="Output track order">{order.map(([key, choice], index) => {
         const label = `${basename(choice.source_path)} #${choice.stream_index}`;
         return <li key={key} draggable={editable} onDragStart={event => { setDragged(key); event.dataTransfer.effectAllowed = 'move'; }}
@@ -177,14 +185,18 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
         {!editable && <p>Inherited selection</p>}
         {editable && !selectedChoice && <p>Include this track to edit its output properties.</p>}
         {!!editableTracks.length && editable && <div className="form">
-          <label className="field">Track name<input placeholder={selectedTrack.track.title ?? 'Preserve source title'}
+          <label className="field">Track name<input placeholder={selectedChoice?.title === '' ? 'No track name' : selectedTrack.track.title ?? 'Preserve source title'}
             value={editableTracks.every(item => visibleChoices[item.key].title === selectedChoice?.title) ? selectedChoice?.title ?? '' : ''}
             onChange={event => onEdit(editableTracks.map(item => item.key), { title: event.target.value || null })} /></label>
+          <div className="row-actions">
+            <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: '' })}>Clear track name</button>
+            <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: null })}>Preserve track name</button>
+          </div>
           <label className="field">Language<input placeholder={selectedTrack.track.language ?? 'Preserve source language'}
             value={editableTracks.every(item => visibleChoices[item.key].language === selectedChoice?.language) ? selectedChoice?.language ?? '' : ''}
             onChange={event => onEdit(editableTracks.map(item => item.key), { language: event.target.value || null })} /></label>
-          {(['default', 'forced', 'commentary'] as const).map(flag => <label className="field" key={flag}>{{default: 'Default track', forced: 'Forced display', commentary: 'Commentary flag'}[flag]}
-            <select value={editableTracks.every(item => visibleChoices[item.key][flag] === selectedChoice?.[flag]) ? selectedChoice?.[flag]?.toString() ?? '' : 'mixed'}
+          {(Object.keys(trackFlagLabels) as TrackFlag[]).map(flag => <label className="field" key={flag}>{trackFlagLabels[flag]}
+            <select aria-label={trackFlagLabels[flag]} value={editableTracks.every(item => visibleChoices[item.key][flag] === selectedChoice?.[flag]) ? selectedChoice?.[flag]?.toString() ?? '' : 'mixed'}
               onChange={event => setFlag(flag, event.target.value)}>
               <option value="mixed" disabled>Mixed</option><option value="">Preserve</option><option value="true">Yes</option><option value="false">No</option>
             </select>
@@ -232,7 +244,7 @@ function TrackRows({ entries, primary, choices, editable, selected, onSelect, on
   onToggle: (path: string, stream: Stream) => void;
 }) {
   return <>
-    <tr className="source-track-group"><td colSpan={8} title={entries[0].path}>{basename(entries[0].path)} · {primary ? 'Primary' : 'Companion'}</td></tr>
+    <tr className="source-track-group"><td colSpan={8} title={entries[0].path}>{basename(entries[0].path)}{primary && ' · Primary'}</td></tr>
     {entries.map(item => {
       const stream = item.track;
       const choice = choices[item.key];
@@ -245,7 +257,10 @@ function TrackRows({ entries, primary, choices, editable, selected, onSelect, on
         <td>{choice?.language ?? stream.language ?? '—'}</td><td>{choice?.title ?? stream.title ?? stream.attachment_name ?? '—'}</td>
         <td>{stream.channels ?? '—'}</td>
         <td>{[(choice?.default ?? stream.disposition.default) && 'Default', (choice?.forced ?? stream.disposition.forced) && 'Forced',
-          stream.disposition.hearing_impaired && 'SDH', (choice?.commentary ?? stream.disposition.commentary) && 'Commentary'].filter(Boolean).join(', ') || '—'}</td>
+          (choice?.hearing_impaired ?? stream.disposition.hearing_impaired) && 'SDH',
+          (choice?.visual_impaired ?? stream.disposition.visual_impaired) && 'Visual impaired',
+          (choice?.original ?? stream.disposition.original) && 'Original', choice?.enabled === false && 'Disabled',
+          (choice?.commentary ?? stream.disposition.commentary) && 'Commentary'].filter(Boolean).join(', ') || '—'}</td>
       </tr>;
     })}
   </>;

@@ -2,7 +2,7 @@ export type Kind = 'movie' | 'series';
 export type StreamKind = 'video' | 'audio' | 'subtitle' | 'attachment' | 'data' | 'unknown';
 export type Episode = {season: number; episode: number};
 export type Snapshot = {path: string; size: number; mtime_ns: number};
-export type Stream = {index: number; kind: StreamKind; codec: string|null; language: string|null; title: string|null; channels: number|null; width: number|null; height: number|null; disposition: {default: boolean; forced: boolean; attached_pic: boolean; hearing_impaired?: boolean; commentary?: boolean}; attachment_name?: string|null};
+export type Stream = {index: number; kind: StreamKind; codec: string|null; language: string|null; title: string|null; channels: number|null; width: number|null; height: number|null; disposition: {default: boolean; forced: boolean; attached_pic: boolean; hearing_impaired?: boolean; visual_impaired?: boolean; original?: boolean; commentary?: boolean}; attachment_name?: string|null};
 export type Asset = {source: Snapshot; streams: Stream[]; container: string|null; duration_seconds: number|null; title?: string|null; format_tags?: [string,string][]};
 export type Group = {episode: Episode|null; assets: Asset[]; primary_path: string|null};
 export type Issue = {code?: string; message: string; source_path?: string|null; episode?: Episode|null; rule_id?: string|null; path?: string};
@@ -19,7 +19,13 @@ export type AudioSettings = {
   opus_application?: 'audio' | 'voip' | 'lowdelay' | null;
   opus_frame_ms?: number | null;
 };
-export type Choice = {source_path: string; stream_index: number; kind: StreamKind; action: 'copy'|'encode'; audio_codec: string|null; language: string|null; title: string|null; default: boolean|null; forced: boolean|null; audio_settings?: AudioSettings|null; commentary?: boolean|null; delay_ms?: number|null};
+export const trackFlagLabels = {
+  default: 'Default track', forced: 'Forced display', commentary: 'Commentary',
+  hearing_impaired: 'Hearing impaired', visual_impaired: 'Visual impaired', original: 'Original language',
+  enabled: 'Track enabled',
+};
+export type TrackFlag = keyof typeof trackFlagLabels;
+export type Choice = {source_path: string; stream_index: number; kind: StreamKind; action: 'copy'|'encode'; audio_codec: string|null; language: string|null; title: string|null; default: boolean|null; forced: boolean|null; audio_settings?: AudioSettings|null; commentary?: boolean|null; hearing_impaired?: boolean|null; visual_impaired?: boolean|null; original?: boolean|null; enabled?: boolean|null; delay_ms?: number|null};
 export type TrackRule = Omit<Choice, 'kind' | 'source_path' | 'stream_index'> & {
   id: string;
   selector: {kind: StreamKind; language: string | null; title: string | null};
@@ -30,8 +36,15 @@ export type EpisodeOverride = {
   additional_tracks: Choice[];
 };
 export type Template = {id: string; template: {name: string; kind: Kind; reference_episode: Episode|null; rules: TrackRule[]; schema_version: number}; created_at: string};
-export type Preview = {ready: boolean; selections: {episode: Episode|null; tracks: Choice[]; issues: Issue[]}[]; issues: Issue[]; match_issues: Issue[]; inspection_warnings: Issue[]};
-export type PlanJob = {id: string; output_path: string; title: string|null; tracks: Choice[]; tags: {name: string; value: string}[]; attachments: {name: string; mime_type: string; source: Snapshot; description: string|null}[]};
+export type SeasonPolicy = {
+  season: number;
+  action: 'ask' | 'prefer_source' | 'first' | 'omit';
+  source_label?: string;
+  preferred_paths?: string[];
+  excluded_paths?: string[];
+};
+export type Preview = {ready: boolean; selections: {episode: Episode|null; tracks: Choice[]; notes?: string[]; issues: Issue[]}[]; issues: Issue[]; match_issues: Issue[]; inspection_warnings: Issue[]};
+export type PlanJob = {id: string; output_path: string; title: string|null; tracks: Choice[]; extract?: boolean; selection_notes?: string[]; tags: {name: string; value: string}[]; attachments: {name: string; mime_type: string; source: Snapshot; description: string|null}[]};
 export type StoredPlan = {plan: {id: string; session_id: string; jobs: PlanJob[]; assets: Asset[]}; digest: string; approval: {approved_by: string; approved_at: string}|null; created_at: string};
 export type Job = {id: string; plan_id: string; output_job_id: string; output_path: string; state: 'queued'|'running'|'succeeded'|'failed'|'cancelled'; stage: string; progress: number; message: string; error: string|null; cancel_requested: boolean; updated_at: string; result: {size_bytes: number|null; artifact_dir: string; warning: string|null}|null};
 export type Tool = {name: string; executable: string|null; available: boolean};
@@ -51,7 +64,12 @@ export type AcquisitionJob = {
   download: Acquisition | null;
   error: string | null;
 };
-export type Metadata = {title: {title: string; year?: number|null; synopsis?: string|null; tvmaze_id?: number|null}; episodes?: {episode: Episode; title: string; synopsis?: string|null; airdate?: string|null}[]};
+export type Tag = { name: string; value: string };
+export type EditableMetadata = { container_title?: string | null; extra_tags?: Tag[]; remove_tags?: string[] };
+export type Metadata = {
+  title: EditableMetadata & {title: string; year?: number|null; synopsis?: string|null; tvmaze_id?: number|null};
+  episodes?: (EditableMetadata & {episode: Episode; title: string; synopsis?: string|null; airdate?: string|null})[];
+};
 export type SourceGroup = {
   id?: string;
   label: string;
@@ -70,6 +88,7 @@ export type DraftSettings = {
   choices: Choice[];
   match_options: unknown;
   overrides: EpisodeOverride[];
+  season_policies?: SeasonPolicy[];
   metadata: Metadata | null;
   destination: string | null;
   pattern: string | null;
@@ -77,7 +96,7 @@ export type DraftSettings = {
   attachments: unknown;
 };
 export type SessionDraft = { id: string; revision: number; settings: DraftSettings; updated_at: string };
-export type OutputNaming = { directory_pattern: string | null; separator: '.' | '_' | '-' | ' ' | null };
+export type OutputNaming = { directory_pattern: string | null; separator: '.' | '_' | '-' | ' ' | null; mode?: 'matroska' | 'standalone'; standalone_tracks?: 'both' | 'audio' | 'subtitle' };
 export const episodeLabel = (ep: Episode|null) => ep ? `S${String(ep.season).padStart(2,'0')}E${String(ep.episode).padStart(2,'0')}` : 'Movie';
 export const episodeKey = (episode: Episode | null) => episode ? `${episode.season}:${episode.episode}` : 'movie';
 export const trackKey = (path: string, index: number) => JSON.stringify([path, index]);

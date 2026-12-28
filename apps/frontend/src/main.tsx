@@ -3,12 +3,13 @@ import { createRoot } from 'react-dom/client';
 import type { FormEvent, ReactNode } from 'react';
 import { Api, exportJson } from './api';
 import { basename, episodeLabel, trackKey } from './types';
-import type { AcquisitionJob, Choice, Config, DraftSettings, EpisodeOverride, Group, Inspection, Issue, Job, Kind, Metadata, OutputNaming, Preview, SessionDraft, SourceGroup, StoredPlan, Stream, Template, Tool } from './types';
+import type { AcquisitionJob, Choice, Config, DraftSettings, EpisodeOverride, Group, Inspection, Issue, Job, Kind, Metadata, OutputNaming, Preview, SeasonPolicy, SessionDraft, SourceGroup, StoredPlan, Stream, Template, Tool } from './types';
 import { AcquisitionJobs } from './AcquisitionJobs';
 import { OutputWorkspace } from './OutputWorkspace';
 import { MetadataWorkspace } from './MetadataWorkspace';
 import { EpisodeOverrides } from './EpisodeOverrides';
 import { ReviewPlan } from './ReviewPlan';
+import { SeasonPolicies } from './SeasonPolicies';
 import { ServerBrowser } from './ServerBrowser';
 import { TrackWorkspace } from './TrackWorkspace';
 import { WorkspaceFrame } from './WorkspaceFrame';
@@ -35,6 +36,7 @@ function Panel({title, description, action, children}: {title:string;description
 function Empty({title, body}: {title:string;body:string}) {return <div className="empty"><div className="empty-icon"><Icon name="folder" size={25}/></div><h3>{title}</h3><p>{body}</p></div>;}
 function Issues({issues}: {issues:Issue[]}) {return issues.length ? <div className="issues" role="status">{issues.map((i,n)=><div key={n}><strong>{i.episode ? episodeLabel(i.episode)+' · ' : ''}{i.code?.replaceAll('_',' ') || 'Warning'}</strong><span>{i.message}{(i.source_path||i.path)&&` — ${basename(i.source_path||i.path||'')}`}</span></div>)}</div> : null;}
 function parseJson(text:string, fallback:unknown) {return text.trim() ? JSON.parse(text) : fallback;}
+function currentFilenameTokens(pattern: string) { return pattern.replace(/(?<!\{)\{show\}(?!\})/g, '{series}'); }
 function linePaths(text:string) {return text.split('\n').map(x=>x.trim()).filter(Boolean);}
 function baseChoice(path:string, stream:Stream):Choice {return {source_path:path,stream_index:stream.index,kind:stream.kind,action:'copy',audio_codec:null,language:null,title:null,default:null,forced:null};}
 
@@ -51,6 +53,7 @@ export function App() {
   const [naming, setNaming] = useState<OutputNaming | null>(null);
   const [groupIndex,setGroupIndex]=useState(0), [choices,setChoices]=useState<Record<string,Choice>>({}), [templateName,setTemplateName]=useState('Reference tracks'), [importTemplate,setImportTemplate]=useState('');
   const [overrides, setOverrides] = useState<EpisodeOverride[]>([]);
+  const [seasonPolicies, setSeasonPolicies] = useState<SeasonPolicy[]>([]);
   const [outputDir,setOutputDir]=useState(''), [pattern,setPattern]=useState(''), [metaTitle,setMetaTitle]=useState(''), [year,setYear]=useState(''), [metadata,setMetadata]=useState<Metadata|null>(null), [attachments,setAttachments]=useState('');
   const [approver,setApprover]=useState('Local operator'), [confirmed,setConfirmed]=useState(false), [log,setLog]=useState<{title:string;text:string}|null>(null);
   const [browser, setBrowser] = useState<'sources' | 'destination' | null>(null);
@@ -60,7 +63,15 @@ export function App() {
   const [drafts, setDrafts] = useState<SessionDraft[]>([]);
   const group:Group|undefined=session?.matches.groups[groupIndex];
   const activeJobs = [...jobs, ...acquisitionJobs].filter(job => job.state === 'queued' || job.state === 'running').length;
-  const issues = session ? [...session.matches.issues, ...session.warnings] : [];
+  const matchIssues = session?.matches.issues.filter(issue => !['ambiguous_primary', 'missing_video'].includes(issue.code ?? '')) ?? [];
+  const issues = session ? [...matchIssues, ...session.warnings] : [];
+  const attachmentInput = useMemo(() => {
+    try {
+      return { value: parseJson(attachments, []), error: '' };
+    } catch {
+      return { value: [], error: 'Enter valid JSON for the external attachments.' };
+    }
+  }, [attachments]);
   const selectedChoices=useMemo(()=>Object.values(choices),[choices]);
 
   async function action(label:string, fn:()=>Promise<void>) {
@@ -87,7 +98,7 @@ export function App() {
     setChoices(init);
   }
   function selectSession(report:Inspection, inputPaths = report.session.sources.map(source => source.path)) {
-    setSession(report);resetSelection();initGroup(report,0);setName(report.session.name);setKind(report.session.kind);
+    setSession(report);resetSelection();setSeasonPolicies([]);initGroup(report,0);setName(report.session.name);setKind(report.session.kind);
     setPaths(inputPaths.join('\n'));setMetaTitle(report.session.name);setMetadata(null);setYear('');
     setTemplateName(report.session.name+' tracks');
   }
@@ -133,6 +144,8 @@ export function App() {
   }
 
   function draftSettings(): DraftSettings {
+    if (attachmentInput.error && naming?.mode !== 'standalone') throw new Error(attachmentInput.error);
+    const savedAttachments = attachmentInput.error ? draft?.settings.attachments ?? [] : attachmentInput.value;
     const inputPaths = linePaths(paths);
     const primary = draft?.settings.sources.find(source => source.origin === 'local');
     const sources = inputPaths.length ? [{ ...primary, label: sourceLabel, paths: inputPaths,
@@ -140,9 +153,9 @@ export function App() {
     return {
       name, kind, sources, inspection_id: session?.session.id ?? null, template_id: template?.id ?? null,
       reference: kind === 'series' ? group?.episode ?? null : null, choices: selectedChoices,
-      match_options: parseJson(matchOptions, {}), overrides,
+      match_options: parseJson(matchOptions, {}), overrides, season_policies: seasonPolicies,
       metadata: sessionMetadata(), naming, destination: outputDir.trim() || null, pattern: pattern || null,
-      attachments: parseJson(attachments, []),
+      attachments: savedAttachments,
     };
   }
 
@@ -181,7 +194,7 @@ export function App() {
         selectSession(inspection, source?.paths ?? []);
         const index = inspection.matches.groups.findIndex(item => episodeLabel(item.episode) === episodeLabel(settings.reference));
         if (index >= 0) initGroup(inspection, index);
-        if (settings.choices.length) setChoices(Object.fromEntries(settings.choices.map(choice => [trackKey(choice.source_path, choice.stream_index), choice])));
+        setChoices(Object.fromEntries(settings.choices.map(choice => [trackKey(choice.source_path, choice.stream_index), choice])));
       } else {
         setSession(null);
         resetSelection();
@@ -198,17 +211,20 @@ export function App() {
       const savedTemplate = templates.find(item => item.id === settings.template_id) ?? null;
       setTemplate(savedTemplate);
       setOverrides(settings.overrides);
+      setSeasonPolicies(settings.season_policies ?? []);
       setMetadata(settings.metadata);
       setMetaTitle(settings.metadata?.title.title ?? settings.name);
       setYear(settings.metadata?.title.year?.toString() ?? '');
       setOutputDir(settings.destination ?? '');
-      setPattern(settings.pattern ?? '');
-      setNaming(settings.naming);
+      setPattern(currentFilenameTokens(settings.pattern ?? ''));
+      setNaming(settings.naming ? { ...settings.naming,
+        directory_pattern: settings.naming.directory_pattern ? currentFilenameTokens(settings.naming.directory_pattern) : null,
+      } : null);
       setAttachments(JSON.stringify(settings.attachments));
       setView(settings.inspection_id ? 'matching' : 'sources');
       if (settings.inspection_id && savedTemplate) {
         setPreview(await api.request<Preview>('/api/preview', {
-          session_id: settings.inspection_id, template_id: savedTemplate.id, overrides: settings.overrides,
+          session_id: settings.inspection_id, template_id: savedTemplate.id, overrides: settings.overrides, season_policies: settings.season_policies ?? [],
         }));
       }
     });
@@ -223,12 +239,14 @@ export function App() {
       `/api/drafts/${saved.id}/inspect`, { revision: saved.revision });
     selectSession(result, linePaths(paths));
     setDraft(inspected);
+    const seasons = new Set(result.matches.groups.map(group => group.episode?.season));
+    setSeasonPolicies((inspected.settings.season_policies ?? []).filter(policy => seasons.has(policy.season)));
     setMetadata(inspected.settings.metadata);
     setMetaTitle(inspected.settings.metadata?.title.title ?? result.session.name);
     setYear(inspected.settings.metadata?.title.year?.toString() ?? '');
     await refresh(api);
     setView('matching');
-    setNotice(result.matches.issues.length||result.warnings.length?'Review the matching issues before selecting tracks.':'Sources matched. Review reference tracks next.');
+    setNotice(result.matches.issues.filter(issue => !['ambiguous_primary', 'missing_video'].includes(issue.code ?? '')).length || result.warnings.length?'Review the matching issues before selecting tracks.':'Sources matched. Review reference tracks next.');
   });}
   async function acquire(event: FormEvent) {
     event.preventDefault();
@@ -296,7 +314,7 @@ export function App() {
   }
 
   async function loadTemplate() {if(!api)return;await action('Importing template',async()=>{const value=await api.request<Template>('/api/templates/import',parseJson(importTemplate,{}));useTemplate(value);await refresh(api);setNotice('Template imported.');});}
-  function previewPayload() {if(!session||!template)throw new Error('Select a session and template first');return {session_id:session.session.id,template_id:template.id,overrides};}
+  function previewPayload() {if(!session||!template)throw new Error('Select a session and template first');return {session_id:session.session.id,template_id:template.id,overrides,season_policies:seasonPolicies};}
   async function resolvePreview() {if(!api)return;await action('Resolving selection',async()=>{const value=await api.request<Preview>('/api/preview',previewPayload());setPreview(value);clearPlan();setNotice(value.ready?'All groups resolved. Review the output plan next.':'Resolve the reported track or match issues.');});}
   async function buildPlan(e:FormEvent) {e.preventDefault();if(!api)return;await action('Building plan',async()=>{
     const saved = await persistDraft(api);
@@ -328,6 +346,7 @@ export function App() {
           setSession(null);
           setDraft(null);
           resetSelection();
+          setSeasonPolicies([]);
           setPaths('');
           setName('');
           setMatchOptions('');
@@ -436,11 +455,11 @@ export function App() {
         </div>
         <Issues issues={issues} />
         <div className="table-wrap"><table>
-          <thead><tr><th>{session.session.kind === 'series' ? 'Episode' : 'Movie'}</th><th>Primary video</th><th>Assets</th><th>Status</th></tr></thead>
+          <thead><tr><th>{session.session.kind === 'series' ? 'Episode' : 'Movie'}</th><th>Source files</th><th>Assets</th><th>Status</th></tr></thead>
           <tbody>{session.matches.groups.map(group => <tr key={episodeLabel(group.episode)}>
             <td>{group.episode ? episodeLabel(group.episode) : session.session.name}</td>
-            <td title={group.primary_path ?? undefined}>{group.primary_path ? basename(group.primary_path) : 'Unresolved'}</td>
-            <td>{group.assets.length}</td><td>{group.primary_path ? 'Matched' : 'Review'}</td>
+            <td>{group.assets.map(asset => <div key={asset.source.path} title={asset.source.path}>{basename(asset.source.path)}</div>)}</td>
+            <td>{group.assets.length}</td><td>{group.assets.length ? 'Matched' : 'Review'}</td>
           </tr>)}</tbody>
         </table></div>
         <details className="tool-details">
@@ -453,13 +472,19 @@ export function App() {
       </> : <p className="empty">Add files or directories in Sources to begin matching.</p>)}
       {view==='tracks'&&(!session?<Panel title="Choose a session"><Empty title="No active session" body="Create or open a session from Home / Sessions."/><button className="primary" onClick={()=>setView('sources')}>Go to sources</button></Panel>:<>
         <div className="context-bar"><span className="muted">Active session</span><strong>{session.session.name}</strong><Badge>{session.session.kind}</Badge><button className="link-button" onClick={()=>setView('sources')}>Change</button></div>
-        <Issues issues={[...session.matches.issues,...session.warnings]}/>
+        <Issues issues={issues}/>
         <TrackWorkspace key={session.session.id} inspection={session} reference={groupIndex} choices={choices} preview={preview}
           onReference={index => { initGroup(session, index); resetSelection(); }} onToggle={toggleChoice}
-          onEdit={updateChoices} onReorder={reorderChoice} />
+          onEdit={updateChoices} onReorder={reorderChoice} onUseOnly={tracks => {
+            setChoices(previous => Object.fromEntries(tracks.map(({ path, track }) => {
+              const key = trackKey(path, track.index);
+              return [key, previous[key] ?? baseChoice(path, track)];
+            })));
+            resetSelection();
+          }} />
         <div className="inline-form">
           <Field label="Template name"><input value={templateName} onChange={event => setTemplateName(event.target.value)} /></Field>
-          <button className="primary" disabled={!!busy || !group?.primary_path || !selectedChoices.some(choice => choice.kind === 'video') || !templateName.trim()}
+          <button className="primary" disabled={!!busy || !group || !selectedChoices.some(choice => choice.kind !== 'attachment') || !templateName.trim()}
             onClick={createTemplate}>Save reference template</button>
         </div>
         <Panel title="Template and episode overrides">
@@ -478,6 +503,9 @@ export function App() {
               <Field label="Template JSON"><textarea value={importTemplate} onChange={event => setImportTemplate(event.target.value)} rows={5} /></Field>
               <button disabled={!!busy || !importTemplate.trim()} onClick={loadTemplate}>Import</button>
             </details>
+            {session.session.kind === 'series' && <SeasonPolicies inspection={session}
+              policies={seasonPolicies} sources={draft?.settings.sources ?? stagedSources}
+              onChange={value => { setSeasonPolicies(value); setPreview(null); clearPlan(); }} />}
             {template && <EpisodeOverrides key={template.id} inspection={session} rules={template.template.rules}
               overrides={overrides} preview={preview} onChange={value => {
                 setOverrides(value); setPreview(null); clearPlan();
@@ -485,18 +513,42 @@ export function App() {
             <button className="primary" disabled={!!busy || !template} onClick={resolvePreview}>Resolve batch selection</button>
           </div>
         </Panel>
-        {preview&&<Panel title="Selection preview" action={<Badge tone={preview.ready?'green':'amber'}>{preview.ready?'Ready to plan':'Review required'}</Badge>}><Issues issues={[...preview.match_issues,...preview.inspection_warnings,...preview.issues,...preview.selections.flatMap(s=>s.issues)]}/><div className="table-wrap"><table><thead><tr><th>Group</th><th>Tracks</th><th>Audio encodes</th><th>Status</th></tr></thead><tbody>{preview.selections.map(s=><tr key={episodeLabel(s.episode)}><td>{episodeLabel(s.episode)}</td><td>{s.tracks.length}</td><td>{s.tracks.filter(t=>t.action==='encode').length}</td><td><Badge tone={s.issues.length?'amber':'green'}>{s.issues.length?'Review':'Resolved'}</Badge></td></tr>)}</tbody></table></div><div className="row-actions"><button className="secondary" onClick={()=>exportJson(preview,'preview.json')}><Icon name="download" size={16}/> Export preview</button><button className="primary" disabled={!preview.ready} onClick={()=>setView('output')}>Configure outputs <Icon name="arrow" size={16}/></button></div></Panel>}
+        {preview && <Panel title="Selection preview"
+          action={<Badge tone={preview.ready ? 'green' : 'amber'}>{preview.ready ? 'Ready to plan' : 'Review required'}</Badge>}>
+          <Issues issues={[...preview.match_issues, ...preview.inspection_warnings, ...preview.issues,
+            ...preview.selections.flatMap(selection => selection.issues)]} />
+          <div className="table-wrap"><table>
+            <thead><tr><th>Group</th><th>Tracks</th><th>Audio encodes</th><th>Status</th></tr></thead>
+            <tbody>{preview.selections.map(selection => <tr key={episodeLabel(selection.episode)}>
+              <td>{episodeLabel(selection.episode)}</td>
+              <td>{selection.tracks.length}{selection.notes?.map(note => <div key={note}><small>{note}</small></div>)}</td>
+              <td>{selection.tracks.filter(track => track.action === 'encode').length}</td>
+              <td><Badge tone={selection.issues.length ? 'amber' : 'green'}>
+                {selection.issues.length ? 'Review' : 'Resolved'}
+              </Badge></td>
+            </tr>)}</tbody>
+          </table></div>
+          <div className="row-actions">
+            <button className="secondary" onClick={() => exportJson(preview, 'preview.json')}>
+              <Icon name="download" size={16}/> Export preview
+            </button>
+            <button className="primary" disabled={!preview.ready} onClick={() => setView('output')}>
+              Configure outputs <Icon name="arrow" size={16}/>
+            </button>
+          </div>
+        </Panel>}
       </>)}
       {view === 'metadata' && (session ? <MetadataWorkspace api={api} inspection={session} metadata={metadata}
         title={metaTitle} year={year} network={config.allow_network}
         onTitle={value => { setMetaTitle(value); clearPlan(); }} onYear={value => { setYear(value); clearPlan(); }}
         onMetadata={value => { setMetadata(value); clearPlan(); }} /> : <p className="empty">Open a session to edit metadata.</p>)}
       {view === 'output' && (session && template ? <OutputWorkspace api={api}
-        request={preview?.ready && outputDir.trim() ? JSON.stringify({ ...previewPayload(), output_dir: outputDir,
-          pattern: pattern || null, metadata: sessionMetadata(), naming }) : null}
+        request={preview?.ready && outputDir.trim() && (naming?.mode === 'standalone' || !attachmentInput.error) ? JSON.stringify({ ...previewPayload(), output_dir: outputDir,
+          pattern: pattern || null, metadata: sessionMetadata(), naming, attachments: naming?.mode === 'standalone' ? [] : attachmentInput.value }) : null}
         series={session.session.kind === 'series'} pattern={pattern} naming={naming ?? { directory_pattern: null, separator: null }}
         busy={!!busy} onChange={(value, options) => { setPattern(value); setNaming(options); clearPlan(); }}
         onReview={buildPlan} onMetadata={() => navigate('metadata')}>
+        {attachmentInput.error && <p className="error" role="alert">{attachmentInput.error}</p>}
         <details><summary>Import external attachments (JSON)</summary>
           <Field label="External attachments"><textarea rows={3} value={attachments} onChange={event => { setAttachments(event.target.value); clearPlan(); }} /></Field>
         </details>

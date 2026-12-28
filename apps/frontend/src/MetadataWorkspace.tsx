@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { Api } from './api';
 import type { Episode, Inspection, Metadata } from './types';
-import { episodeLabel } from './types';
+import { MatroskaMetadata } from './MatroskaMetadata';
+import { basename, episodeLabel } from './types';
 
 export function MetadataWorkspace({ api, inspection, metadata, title, year, network, onTitle, onYear, onMetadata }: {
   api: Api;
@@ -23,10 +24,17 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
   const [pending, setPending] = useState<Metadata | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [movieSource, setMovieSource] = useState('');
+  const [episodeDetails, setEpisodeDetails] = useState('');
   const series = inspection.session.kind === 'series';
   const episodes = inspection.matches.groups.flatMap(group => group.episode ? [group.episode] : []);
   const episodeMetadata = metadata?.episodes ?? [];
   const current = { ...metadata, title: { ...metadata?.title, title, year: year ? Number(year) : null } };
+  const movieAssets = series ? [] : inspection.matches.groups[0]?.assets ?? [];
+  const movieAsset = movieAssets.find(item => item.source.path === movieSource)
+    ?? movieAssets.find(item => item.source.path === inspection.matches.groups[0]?.primary_path) ?? movieAssets[0];
+  const detailEpisode = episodes.find(episode => episodeLabel(episode) === episodeDetails);
+  const detailEntry = episodeMetadata.find(item => episodeLabel(item.episode) === episodeDetails);
 
   function toggle(episode: Episode) {
     const key = episodeLabel(episode);
@@ -65,17 +73,23 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
   }
 
   function useMovieSource() {
-    const group = inspection.matches.groups[0];
-    const asset = group?.assets.find(item => item.source.path === group.primary_path);
-    if (!asset) return;
-    const tags = Object.fromEntries(asset.format_tags ?? []);
+    if (!movieAsset) return;
+    const tags = Object.fromEntries(movieAsset.format_tags ?? []);
     const release = (tags.DATE_RELEASED ?? tags.DATE ?? '').match(/^\d{4}/)?.[0];
-    const sourceTitle = asset.title ?? title;
+    const sourceTitle = movieAsset.title ?? title;
+    const imported = Object.entries(tags).filter(([tag, value]) => /^[A-Z][A-Z0-9_]{0,79}$/.test(tag)
+      && !['TITLE', 'ENCODER', 'MUXING_APP', 'WRITING_APP'].includes(tag) && value.length <= 16000);
+    const merged = new Map((current.title.extra_tags ?? []).map(tag => [tag.name, tag.value]));
+    for (const [tag, value] of imported) merged.set(tag, value);
     onTitle(sourceTitle);
     if (release) onYear(release);
-    onMetadata({ title: { ...current.title, title: sourceTitle, year: release ? Number(release) : current.title.year,
-      synopsis: tags.SUMMARY ?? tags.DESCRIPTION ?? current.title.synopsis } });
+    onMetadata({ ...current, title: { ...current.title, title: sourceTitle, year: release ? Number(release) : current.title.year,
+      container_title: movieAsset.title ?? null, synopsis: tags.SUMMARY ?? tags.DESCRIPTION ?? current.title.synopsis,
+      extra_tags: [...merged].map(([name, value]) => ({ name, value })),
+      remove_tags: (current.title.remove_tags ?? []).filter(tag => !merged.has(tag)),
+    } });
   }
+
 
   return <>
     <section className="panel" aria-labelledby="metadata-title">
@@ -87,7 +101,15 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
         </div>
         <label className="field">Description<textarea rows={2} value={current.title.synopsis ?? ''}
           onChange={event => onMetadata({ ...current, title: { ...current.title, synopsis: event.target.value || null } })} /></label>
-        {!series && <button type="button" onClick={useMovieSource}>Use existing media metadata</button>}
+        {!!movieAssets.length && <div className="inline-form">
+          <label className="field">Existing metadata source<select value={movieAsset?.source.path ?? ''}
+            onChange={event => setMovieSource(event.target.value)}>
+            {movieAssets.map(asset => <option key={asset.source.path} value={asset.source.path}>{basename(asset.source.path)}</option>)}
+          </select></label>
+          <button type="button" onClick={useMovieSource}>Use existing media metadata</button>
+        </div>}
+        <MatroskaMetadata scope="Session" value={current.title}
+          onChange={value => onMetadata({ ...current, title: { ...current.title, ...value } })} />
       </div>
     </section>
     {series && <section className="panel" aria-labelledby="episode-metadata-title">
@@ -139,6 +161,24 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
         })}</tbody>
       </table></div>
       <div className="form">
+        <label className="field">Edit episode tags and container title
+          <select aria-label="Edit episode tags and container title" value={episodeDetails} onChange={event => setEpisodeDetails(event.target.value)}>
+            <option value="">Choose an episode</option>
+            {episodes.map(episode => <option key={episodeLabel(episode)}>{episodeLabel(episode)}</option>)}
+          </select>
+        </label>
+        {detailEpisode && <div className="form">
+          <label className="field">{episodeDetails} description
+            <textarea rows={2} value={detailEntry?.synopsis ?? ''} onChange={event => updateEpisodes([
+              { ...detailEntry, episode: detailEpisode, title: detailEntry?.title ?? episodeDetails,
+                synopsis: event.target.value || null },
+            ])} />
+          </label>
+          <MatroskaMetadata key={episodeDetails} scope={episodeDetails} value={detailEntry ?? {}}
+            onChange={value => updateEpisodes([
+              { ...detailEntry, ...value, episode: detailEpisode, title: detailEntry?.title ?? episodeDetails },
+            ])} />
+        </div>}
         <label className="field">Bulk episode titles<textarea rows={3} value={bulk} onChange={event => setBulk(event.target.value)} /></label>
         <label className="field">Bulk title separator<input value={separator} onChange={event => setSeparator(event.target.value)} placeholder="One title per line" /></label>
         <button type="button" disabled={!bulk.trim() || episodes.length === 0} onClick={applyBulk}>Apply episode titles</button>
