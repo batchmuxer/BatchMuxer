@@ -58,20 +58,16 @@ Manual metadata, attachments, naming format and TVmaze arguments are described b
 
 ### Desktop (Tauri 2, Windows/Linux)
 
-Install the Python backend and native media tools first as in the README, then install Rust/Cargo and the Tauri platform build prerequisites (Windows C++ toolchain/WebView2 or Linux WebKitGTK and system development libraries). With the README environment configuration set:
+For native builds with the Python runtime and media tools included, use the portable archive or installer described in the [desktop release guide](../apps/desktop/README.md). To build a development wrapper using your existing Python service, install its prerequisites as in the README, then install Rust/Cargo and the Tauri platform build prerequisites. With the README environment configuration set:
 
 ```sh
 npm ci --prefix apps/frontend
 npm ci --prefix apps/desktop
 npm run build --prefix apps/frontend
 npm run dev --prefix apps/desktop
-# To build platform packages on a configured machine:
-npm run build --prefix apps/desktop
 ```
 
-The wrapper expects the service on 127.0.0.1:8000 and will try to start `batchmuxer-server` from PATH if not already present. You may point `BATCHMUXER_SERVER_EXECUTABLE` to the actual launcher in your Python environment. Alternatively start the service explicitly first. It needs the built UI set via `BATCHMUXER_FRONTEND` if not in the source-tree default directory. The desktop window does not stop the service when closed, so queued jobs can continue. Stop the backend explicitly. No self-contained embedded Python/media-tools installer is included.
-
-Desktop build configurations and icons are provided; a native compiler and WebKitGTK were not available in the implementation environment, so no binary installer was produced.
+The development wrapper expects the service on `127.0.0.1:8000` and can start `batchmuxer-server` from PATH. Point `BATCHMUXER_SERVER_EXECUTABLE` at a specific Python launcher if needed. Set `BATCHMUXER_FRONTEND` when serving a frontend build outside the source-tree default directory. Closing the window leaves the service running so queued jobs can continue.
 
 ### Docker
 

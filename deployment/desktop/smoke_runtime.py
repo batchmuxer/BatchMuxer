@@ -1,0 +1,92 @@
+"""Verify the packaged backend, bundled tools and frontend without running a mux."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+
+def smoke(runtime: Path) -> None:
+    if os.name == "nt":
+        launcher = [str(runtime / "python/python.exe"), "-I", str(runtime / "launch.py")]
+    else:
+        launcher = [str(runtime / "bin/python"), str(runtime / "launch.py")]
+    version = (runtime / "VERSION").read_text(encoding="utf-8").strip()
+    assert subprocess.check_output([*launcher, "--version"], text=True, timeout=15).strip() == f"BatchMuxer portable {version}"
+    with tempfile.TemporaryDirectory(prefix="BatchMuxer relocated state ") as scratch:
+        root = Path(scratch).resolve()
+        media, state = root / "media", root / "state"
+        media.mkdir()
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            port = listener.getsockname()[1]
+        env = {key: value for key, value in os.environ.items() if not key.startswith("BATCHMUXER_")}
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        url = f"http://127.0.0.1:{port}"
+
+        def get(path: str, token: str | None = None) -> bytes:
+            headers = {"Authorization": f"Bearer {token}"} if token else {}
+            with opener.open(urllib.request.Request(url + path, headers=headers), timeout=4) as reply:
+                return reply.read()
+
+        with (root / "server.log").open("w+", encoding="utf-8") as log:
+            with subprocess.Popen([*launcher, "--no-open", "--media-dir", str(media), "--state-dir", str(state),
+                                   "--port", str(port)], env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=log) as service:
+                try:
+                    for _ in range(100):
+                        if service.poll() is not None:
+                            raise RuntimeError("Packaged backend exited during startup.")
+                        try:
+                            health = json.loads(get("/health"))
+                            if health["status"] == "ok":
+                                break
+                        except OSError:
+                            time.sleep(0.1)
+                    else:
+                        raise RuntimeError("Packaged backend did not become ready.")
+                    token = (state / "access-token").read_text(encoding="utf-8").strip()
+                    assert json.loads(get("/api/config", token))["roots"] == [str(media)]
+                    tools = {tool["name"]: tool["executable"] for tool in json.loads(get("/api/tools", token))}
+                    names = {"ffmpeg": ["-version"], "ffprobe": ["-version"], "mkvmerge": ["--version"],
+                             "aria2": ["--version"], "7zip": ["i"]}
+                    for name, flags in names.items():
+                        path = Path(tools[name])
+                        assert path.is_relative_to(runtime), str(path)
+                        assert subprocess.check_output([path, *flags], timeout=15)
+                    mkvextract = Path(tools["mkvmerge"]).with_name("mkvextract.exe" if os.name == "nt" else "mkvextract")
+                    assert subprocess.check_output([mkvextract, "--version"], timeout=15)
+                    index = get("/")
+                    assert index == (runtime / "web/index.html").read_bytes()
+                    script = re.search(rb'assets/[\w.-]+\.js', index)
+                    assert script and b"Track name format" in get("/" + script[0].decode())
+                except Exception:
+                    log.seek(0)
+                    print(log.read())
+                    raise
+                finally:
+                    if service.poll() is None:
+                        service.terminate()
+                        service.wait(timeout=15)
+    print(f"Packaged backend {version}, media tools, and shared frontend verified.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path, help="Staged runtime directory or generated desktop archive")
+    path = parser.parse_args().path.resolve()
+    if path.is_dir():
+        smoke(path)
+    else:
+        with tempfile.TemporaryDirectory(prefix="BatchMuxer relocated release ") as unpacked:
+            shutil.unpack_archive(path, unpacked)
+            (release,) = Path(unpacked).iterdir()
+            assert (release / ("BatchMuxer.exe" if os.name == "nt" else "BatchMuxer")).is_file()
+            smoke(release / "batchmuxer-runtime")

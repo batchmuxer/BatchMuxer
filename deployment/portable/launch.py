@@ -80,9 +80,13 @@ def main() -> None:
     parser.add_argument("--state-dir", type=Path, help="Store state outside the portable folder.")
     parser.add_argument("--port", type=int, help="Listen on this port. Defaults to 8000 or a free port if 8000 is busy.")
     parser.add_argument("--no-open", action="store_true", help="Print the URL without opening a browser.")
+    parser.add_argument("--quiet", action="store_true", help="Suppress the startup URL and access token.")
     arguments = parser.parse_args()
     if arguments.port is not None and not 1 <= arguments.port <= 65535:
         parser.error("port must be between 1 and 65535")
+    if os.name == "nt":
+        tool_dirs = sorted(path for path in (bundle / "tools").iterdir() if path.is_dir())
+        os.environ["PATH"] = os.pathsep.join([*(str(path) for path in tool_dirs), os.environ.get("PATH", "")])
     configured = Settings.from_env()
     roots = arguments.media_dir or configured.roots
     if not roots:
@@ -104,8 +108,9 @@ def main() -> None:
                             allow_network=preview.allow_network, allow_tvmaze=preview.allow_tvmaze, frontend=preview.frontend)
         port = listener.getsockname()[1]
         url = f"http://{HOST}:{port}"
-        print(f"BatchMuxer portable {release}: {url}", flush=True)
-        print(f"Access token: {token}", flush=True)
+        if not arguments.quiet:
+            print(f"BatchMuxer portable {release}: {url}", flush=True)
+            print(f"Access token: {token}", flush=True)
         if not arguments.no_open:
             threading.Thread(target=open_browser, args=(url,), daemon=True).start()
         serve(create_app(settings), host=HOST, port=port, sock=listener)

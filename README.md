@@ -4,15 +4,19 @@ Local-first batch Matroska authoring for movies and series. One shared Python co
 
 **Status: 0.1.0.** The portable bundle, WebUI and selected media workflows have been verified on x86-64 Ubuntu. See the [release checklist](docs/RELEASE_CHECKLIST.md) for details.
 
-## Portable Ubuntu version
+## Desktop releases
 
-The current portable release is `0.1.0-r2`. From the repository root, verify, extract, and launch it:
+Desktop release `0.1.1` uses a native Linux portable `.tar.xz` or `.deb`, or a native Windows portable `.zip` or NSIS `-setup.exe`. The desktop release bundles its local backend and launches the same workspace as the WebUI. The **Desktop builds** GitHub Actions workflow produces the four artifacts and their SHA-256 checksums. See the [desktop guide](apps/desktop/README.md).
+
+## Portable Ubuntu browser version
+
+The browser launcher also ships separately. From the repository root, verify and extract release `0.1.0-r3`:
 
 ```sh
 cd dist
-sha256sum -c BatchMuxer-0.1.0-r2-ubuntu-x86_64.tar.xz.sha256
-tar -xJf BatchMuxer-0.1.0-r2-ubuntu-x86_64.tar.xz
-cd BatchMuxer-0.1.0-r2-ubuntu-x86_64
+sha256sum -c BatchMuxer-0.1.0-r3-ubuntu-x86_64.tar.xz.sha256
+tar -xJf BatchMuxer-0.1.0-r3-ubuntu-x86_64.tar.xz
+cd BatchMuxer-0.1.0-r3-ubuntu-x86_64
 ./BatchMuxer --version
 ./BatchMuxer --media-dir "/absolute/path/to/media"
 ```
@@ -75,7 +79,7 @@ In **Metadata**, paste bulk reference titles for the `{episode_title}` filename 
 
 In **Metadata → TVmaze episode lookup**, enter a TVmaze show ID directly or search by name and select a result. **Fetch episode details** previews the name, description, rating, and release date. Sort the episodes, choose which reference fields and embedded tags to apply, and reorder the selected tags. All embed tag choices start unchecked. Set `BATCHMUXER_ALLOW_TVMAZE=0` to disable lookups on the service. [TVmaze API](https://www.tvmaze.com/api)
 
-The WebUI and Tauri window use the same Multiplexer layout. Use **Tracks** for the reference editor and **Attachments** to add files. The track editor exposes applicable timing, display, color, audio, subtitle, and tag controls. The global tags editor accepts MKVToolNix XML. [MKVToolNix option reference](https://mkvtoolnix.download/doc/mkvmerge.html)
+The WebUI and Tauri window share the **Tracks** tab. Check tracks to include them, drag the numbered rows to set output order, and add or edit attachments below the track table. Select a reference track to set its **Track name format**. For example, `{episode_title} — {track_codec}` names a track independently for each episode. In **Metadata**, a **Reference title format** such as `{episode_label} — {episode_title}` can be applied before other fields use `{episode_title}`. Set container titles and metadata tags separately. Review the resolved track names and order before approval. The global tags editor accepts MKVToolNix XML. [MKVToolNix option reference](https://mkvtoolnix.download/doc/mkvmerge.html)
 
 The service never overwrites an existing output. It requires a separate state directory and a destination filesystem supporting hard links.
 

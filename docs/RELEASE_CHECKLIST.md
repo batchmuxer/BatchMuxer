@@ -1,27 +1,29 @@
 # Release qualification — BatchMuxer 0.1.0 MVP
 
-This is a source release checkpoint, not a signed production release or self-contained native application. The 25-hour plan is a scope schedule, not a time sheet.
+This checkpoint records the MVP and unsigned release artifacts. The 25-hour plan documents the planned scope.
 
 | Area | Status | Evidence or next action |
 |---|---|---|
-| Python engine / CLI | Verified in Linux | Latest run passed 149 tests and 71 subtests. Three media-writing cases were excluded and passed in an earlier approved run. |
+| Python engine / CLI | Verified in Linux | Latest run passed 150 tests and 71 subtests. Three media-writing cases were excluded and passed in an earlier approved run. |
 | Source acquisition | Verified on local fixtures | Native ZIP/HTTP and 7-Zip/Aria2 tests |
 | Real MKV production | Verified in Linux | FFmpeg audio conversion and MKVMerge assembly; FFprobe checked output |
 | Movie / multi-episode planning | Verified | Synthetic fixtures cover reordered streams and attachments. The 13-episode owner-provided season verified matching and review, with two approved outputs verified separately. |
 | Approvals and safeguards | Verified | Stale/tampered plans, missing approval, output collision, immutable sources, cancellation |
 | SQLite / scheduling / API | Verified | Migrations, job claiming and locks, persistent plans and approvals, authenticated endpoints |
 | React build | Verified | TypeScript + production Vite build |
-| React interaction + real API | Verified | Seven DOM tests passed. The opt-in live mux test was skipped. |
+| React interaction + real API | Verified | Eight DOM tests passed. The opt-in live mux test was skipped. |
 | Graphical browser / responsive layout | Verified | Headed Chrome verified two competing S04E01 sources, Season 6 ambiguity policies, Matroska and standalone output review, metadata overrides, settings file round-trip and a 390 px viewport. |
 | Settings import and export | Verified on Ubuntu | Chrome exported settings for two episodes, cleared the workspace, reopened the JSON and reproduced the selected subtitle paths. The CLI reviewed the exported file. No media job was started. |
-| Linux Tauri package | Built | The updated amd64 `.deb` built offline. The Ubuntu WSLg WebView signed in and requested the shared UI and queue event stream. The Windows package remains open. |
+| Linux Tauri packages | Verified on Ubuntu 26.04.1 x86-64 | Built desktop `0.1.1` offline. Verified the `.deb` version, checksums, native WebView sign-in, and that the bundled service stays available after closing the window. The relocated portable archive passed the runtime and media-tool smoke test. |
+| Windows Tauri packages | CI configured | The Windows x86-64 job stages the bundled runtime, builds the NSIS installer and portable `.zip`, and uploads both with checksums. Hosted execution and Windows GUI behavior are unverified. |
 | Docker image and Compose runtime | Verified in Ubuntu WSL2 | Rootless Compose built the image, served the UI, authenticated requests, inspected a bind-mounted fixture and restored a draft after restart. The service ran as UID/GID 10001. |
 | Native extraction and track-only Matroska | Verified through review | FFprobe inspected authorized source files, and CLI and Chrome verified exact stream choices, output formats, paths and the approval boundary. Actual export is pending user execution. |
 | Episode metadata and progress | Verified in Linux | Two owner-approved subtitle-only MKVs were validated with FFprobe and MKVToolNix. The first has no container title or episode tags. The second has the exact formatted title and COMMENT tag. The source and fixture hashes matched. |
-| Ubuntu portable bundle | Verified on 26.04.1 x86-64 | Release `0.1.0-r2` has a distinct archive and extraction folder. Verified its checksum, relocated launch, CLI and bundled media tools, and compared served HTML, JS and CSS against the production build. Headed Chrome exercised the Multiplexer, TVmaze controls, output review and live archive queue directly from the extracted release. |
+| Ubuntu browser bundle | Verified on 26.04.1 x86-64 | Release `0.1.0-r3` passed checksum, relocated launch, bundled media-tool diagnostics, and a shared frontend smoke test. The previous `0.1.0-r2` run exercised TVmaze and live archive queue controls directly from the extracted release. |
 | TVmaze lookup and tag ordering | Verified offline | Default-visible lookup supports direct ID and name search. Fixture responses exercised ratings, descriptions, dates, episode ordering and selected tag ordering. |
 | Advanced reference and global tags | Verified on approved local media | MKVMerge produced a copied HEVC track with explicit display dimensions, a subtitle tag and nested global tag XML. The source digest matched. |
 | Queue transport | Verified in headed Chrome | One authenticated event stream delivered a real archive acquisition to completion. The browser made no GET polls to the job or acquisition list endpoints. |
+| Unified Tracks and name formats | Verified in headed Chrome | Dragged a track into first position, moved it using both buttons, selected an embedded attachment, and added an external file. Two episodes showed independently formatted track names in review, with empty container titles. No mux was started. |
 
 The portable launcher reserves its loopback port before requesting a browser. With a separate test service already listening on port 8000, the browser request targeted the fresh release on a free port. An explicit `--port 8000` returned a bind error without requesting a browser. The test left the older archive and extracted folder in place.
 
@@ -49,6 +51,6 @@ On a normal desktop host with Playwright and Chromium installed, run the optiona
 - Source change detection uses path, size, modification timestamp and fresh probes. Changes to an approved plan require fresh approval. Version 3 preserves the canonical digests of previously approved plans.
 - Atomic no-replacement publication requires a filesystem capable of hard links; unsupported filesystems fail rather than overwrite. There is no destructive input-cleanup mode.
 - Model and CLI approvals are integrity bindings, not signatures; the API stores trusted approvals and uses token authorization. This is a local single-operator service, not a hostile multi-tenant internet application. Filesystem permissions and trusted root configuration are still required; do not expose the service directly on the internet.
-- Desktop requires the separately installed Python engine, media tools and built web assets. The verified Docker image includes those dependencies.
+- Native release builds include the Python engine, media tools and built web assets. They use the host's WebKitGTK or WebView2. The verified Docker image continues to package the headless engine and web assets.
 - No live TVmaze response was fetched as part of final testing. Explicit network enablement is required, and downloaded fixtures were generated for tests on a local HTTP server.
 - The exact original hour-by-hour plan was not recoverable at the start; the five-block inferred schedule is documented in IMPLEMENTATION_PLAN.md.

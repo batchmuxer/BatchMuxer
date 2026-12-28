@@ -1,4 +1,4 @@
-"""Build a relocatable Ubuntu tarball from this checkout's installed environment.
+"""Stage a relocatable runtime or build the Ubuntu browser bundle.
 
 Run with the workspace virtualenv Python. All inputs come from disk.
 """
@@ -24,7 +24,7 @@ from packaging.requirements import Requirement
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LOADER = "ld-linux-x86-64.so.2"
-PORTABLE_REVISION = 2
+PORTABLE_REVISION = 3
 
 
 def command(*args: str, cwd: Path = REPO) -> str:
@@ -108,7 +108,7 @@ def notices(bundle: Path, binaries: list[Path], libraries: set[Path], sevenzip: 
         "Binary package\tVersion\tSource package\n" + manifest.stdout, encoding="utf-8")
 
 
-def build(bundle: Path, sevenzip: Path) -> None:
+def build_linux(bundle: Path, sevenzip: Path) -> None:
     tools = {
         name: Path(shutil.which(name) or "").resolve(strict=True)
         for name in ("ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "aria2c")
@@ -157,28 +157,86 @@ def build(bundle: Path, sevenzip: Path) -> None:
     write_script(bundle / "batchmuxer",
                  'root=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)\n'
                  'exec "$root/bin/python" -m mux_cli.main "$@"\n')
-    shutil.copy2(HERE / "launch.py", bundle / "launch.py")
-    shutil.copy2(HERE / "README.md", bundle / "README.md")
-    shutil.copytree(REPO / "apps/frontend/dist", bundle / "web")
     notices(bundle, binaries, dependencies, sevenzip)
     shutil.copyfile("/etc/ssl/certs/ca-certificates.crt", bundle / "licenses" / "ca-certificates.crt")
+
+
+def build_windows(bundle: Path, tool_dirs: dict[str, Path]) -> None:
+    python = bundle / "python"
+    shutil.copytree(sys.base_prefix, python, ignore=shutil.ignore_patterns(
+        "__pycache__", "*.pyc", "site-packages", "Scripts", "include", "libs",
+    ))
+    if not (python / "python.exe").is_file() or not (python / "Lib").is_dir():
+        raise SystemExit("Expected a complete relocatable Windows Python distribution. Use uv-managed Python.")
+    copy_python_packages(python / "Lib" / "site-packages")
+
+    groups = {"ffmpeg": ("ffmpeg", "ffprobe"), "mkvtoolnix": ("mkvmerge", "mkvextract"),
+              "aria2": ("aria2c",), "7zip": ("7z",)}
+    for name, tools in groups.items():
+        source = tool_dirs[name]
+        target = bundle / "tools" / name
+        target.mkdir(parents=True)
+        for tool in tools:
+            candidates = [source / f"{tool}.exe"]
+            if tool == "7z":
+                candidates.extend((source / "7za.exe", source / "7zz.exe"))
+            executable = next((path for path in candidates if path.is_file()), None)
+            if executable is None:
+                raise SystemExit(f"Missing {tool}.exe in {source}")
+            shutil.copy2(executable, target / f"{tool}.exe")
+        for library in source.glob("*.dll"):
+            shutil.copy2(library, target)
+        for directory in (source, source.parent):
+            for notice in directory.iterdir():
+                if notice.is_file() and notice.name.lower().startswith(("license", "copying", "readme", "copyright")):
+                    destination = bundle / "licenses" / name / notice.name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(notice, destination)
+
+
+def finish_runtime(bundle: Path, release: str) -> None:
+    shutil.copy2(HERE / "launch.py", bundle / "launch.py")
+    shutil.copytree(REPO / "apps/frontend/dist", bundle / "web")
+    (bundle / "VERSION").write_text(f"{release}\n", encoding="utf-8")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sevenzip", type=Path, help="Path to the installed 7-Zip ELF binary")
     parser.add_argument("--out", type=Path, default=REPO / "dist")
+    parser.add_argument("--stage", type=Path, help="Stage a runtime in a new directory for the native desktop bundle")
+    windows_groups = ("ffmpeg", "mkvtoolnix", "aria2", "7zip")
+    for name in windows_groups:
+        parser.add_argument(f"--{name}-dir", type=Path, help=f"Directory containing the Windows {name} executables")
     args = parser.parse_args()
-    if platform.machine() != "x86_64" or platform.freedesktop_os_release().get("ID") != "ubuntu":
-        parser.error("this build supports x86-64 Ubuntu")
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        parser.error("this build supports x86-64 hosts")
+    if not (REPO / "apps/frontend/dist/index.html").is_file():
+        parser.error("build the frontend with the installed Node dependencies first")
+    version = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
+    release = f"{version}-r{PORTABLE_REVISION}"
+
+    if args.stage and args.stage.exists():
+        parser.error("the runtime staging directory must be new")
+    if sys.platform == "win32":
+        tool_dirs = {name: getattr(args, f"{name}_dir") for name in windows_groups}
+        if not args.stage or any(path is None or not path.is_dir() for path in tool_dirs.values()):
+            parser.error("Windows staging requires --stage and the four Windows tool directories")
+        args.stage.parent.mkdir(parents=True, exist_ok=True)
+        build_windows(args.stage, tool_dirs)
+        finish_runtime(args.stage, release)
+        return
+    if sys.platform != "linux" or platform.freedesktop_os_release().get("ID") != "ubuntu":
+        parser.error("this build supports Ubuntu and Windows")
     sevenzip = args.sevenzip or next((path for path in (Path("/usr/lib/7zip/7z"), Path("/usr/bin/7zz")) if path.is_file()), None)
     if sevenzip is None or not sevenzip.is_file():
         parser.error("give the path to an existing 7-Zip ELF binary with --sevenzip")
-    if not (REPO / "apps/frontend/dist/index.html").is_file():
-        parser.error("build the frontend with the installed Node dependencies first")
+    sevenzip = sevenzip.resolve(strict=True)
+    if args.stage:
+        build_linux(args.stage, sevenzip)
+        finish_runtime(args.stage, release)
+        return
 
-    version = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
-    release = f"{version}-r{PORTABLE_REVISION}"
     name = f"BatchMuxer-{release}-ubuntu-x86_64"
     destination = args.out.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -186,8 +244,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="batchmuxer-portable-", dir=destination) as work:
         stage = Path(work)
         bundle = stage / name
-        build(bundle, sevenzip.resolve(strict=True))
-        (bundle / "VERSION").write_text(f"{release}\n", encoding="utf-8")
+        build_linux(bundle, sevenzip)
+        finish_runtime(bundle, release)
+        shutil.copy2(HERE / "README.md", bundle / "README.md")
         draft = stage / archive.name
         archive_time = int(os.environ.get("SOURCE_DATE_EPOCH", str(int(time.time()))))
         subprocess.run(["tar", "--use-compress-program=xz -T2 -3", "--clamp-mtime",
