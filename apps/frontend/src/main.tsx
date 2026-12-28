@@ -8,6 +8,7 @@ import { AcquisitionJobs } from './AcquisitionJobs';
 import { OutputWorkspace } from './OutputWorkspace';
 import { MetadataWorkspace } from './MetadataWorkspace';
 import { EpisodeOverrides } from './EpisodeOverrides';
+import { QueueWorkspace } from './QueueWorkspace';
 import { ReviewPlan } from './ReviewPlan';
 import { SeasonPolicies } from './SeasonPolicies';
 import { ServerBrowser } from './ServerBrowser';
@@ -122,7 +123,7 @@ export function App() {
     const interval = setInterval(() => {
       api.request<Job[]>('/api/jobs').then(value => { if (!cancelled) setJobs(value); }).catch(() => {});
       api.request<AcquisitionJob[]>('/api/acquisition-jobs').then(value => { if (!cancelled) setAcquisitionJobs(value); }).catch(() => {});
-    }, 1600);
+    }, 1000);
     return()=>{cancelled=true;clearInterval(interval);};
   },[api]);
   function resetSelection() {
@@ -581,24 +582,10 @@ export function App() {
         {plan && <ReviewPlan stored={plan} busy={!!busy} approver={approver} confirmed={confirmed}
           onApprover={setApprover} onConfirm={setConfirmed} onApprove={approve} onEnqueue={enqueue} />}
       </>}
-      {view === 'queue' && <><div className="table-wrap">
-        <table className="queue-table">
-          <thead><tr><th>Output</th><th>State</th><th>Stage</th><th>Progress</th><th>Message</th><th>Actions</th></tr></thead>
-          <tbody>{jobs.map(job => <tr key={job.id}>
-            <td title={job.output_path}>{basename(job.output_path)}</td>
-            <td><Badge tone={job.state === 'succeeded' ? 'green' : job.state === 'failed' ? 'red' : 'neutral'}>{job.state}</Badge></td>
-            <td>{job.stage}</td>
-            <td><progress value={job.progress} max={100} aria-label={`Progress for ${basename(job.output_path)}`} /> {job.progress}%</td>
-            <td>{job.error || job.result?.warning || job.message}</td>
-            <td><div className="row-actions">
-              <button type="button" onClick={() => showLog(job)}>View log</button>
-              {(job.state === 'queued' || job.state === 'running') && <button type="button" className="danger"
-                disabled={job.cancel_requested || !!busy} onClick={() => cancelJob(job.id)}>{job.cancel_requested ? 'Cancelling…' : 'Cancel job'}</button>}
-            </div></td>
-          </tr>)}</tbody>
-        </table>
-        {!jobs.length && <p className="empty">No queued jobs</p>}
-      </div><AcquisitionJobs jobs={acquisitionJobs} onUse={useAcquisition} onExtract={extractArchive} onCancel={cancelAcquisition} /></>}
+      {view === 'queue' && <>
+        <QueueWorkspace jobs={jobs} busy={!!busy} onCancel={job => void cancelJob(job.id)} onLog={job => void showLog(job)} />
+        <AcquisitionJobs jobs={acquisitionJobs} onUse={useAcquisition} onExtract={extractArchive} onCancel={cancelAcquisition} />
+      </>}
       {browser && <ServerBrowser api={api} foldersOnly={browser === 'destination'} onClose={() => setBrowser(null)}
         onSelect={selected => {
           if (browser === 'destination') setDestination(selected[0]);

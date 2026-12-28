@@ -20,11 +20,15 @@ In **Multiplexer**, use **Clear output tracks** to start from an empty selection
 
 **Ambiguous tracks by season** offers **Ask me**, **Prefer a named source**, **Take the first match**, or **Omit the ambiguous track**. First match uses source path and then FFprobe stream index, in ascending order. Preferred-source ties still need an episode override. An explicit episode override takes priority. Review shows automatic choices and omissions. An episode needs at least one output media track.
 
-In **Metadata**, set the Matroska container title independently of the naming title. Add, replace, omit, or restore global MKV tags. In series mode, select an episode to override its title, description, or tags. In movie mode, select a source to import its metadata and edit it before review.
+Use **Bulk reference titles** to fill `{episode_title}`. Blank reference titles use the episode label in filenames. For example, `{series} S{season_number:02}E{episode_number:02} - {episode_title}` produces `Example S04E08 - Beyond the Edge of the Sea.mkv`. `{title}` is the batch or movie title. Other tokens are listed in Output.
+
+Series outputs start with an empty MKV container title and no generated episode tags. In **Embedded episode metadata**, choose an episode to set or clear its title, copy metadata from a source, or add, override, or omit tags. Batch titles and tags are inherited when configured. Enable **Format title and tag values** to expand tokens in those fields. Put double braces around literal braces when formatting is enabled.
+
+When network access is enabled, search for a show under **Episode reference titles**, select it, then preview matched episodes. Choose which episodes and fields to apply. Reference titles and dates have their own toggle, and every embedded tag is opt-in. The preview identifies episodes missing from TVmaze. [TVmaze API](https://www.tvmaze.com/api)
 
 In **Output**, choose **Matroska file** for one MKV per movie or episode, including audio-only or subtitle-only MKVs. Choose **Standalone audio and subtitle files** to extract selected audio, subtitles, or both as individual files. The codec determines each extension. The same track selection works with either output type. Choose Matroska to carry MKV tags, flags, attachments, and sync offsets. Some codecs, including VobSub, currently require Matroska output. A nested layout can use `{series}/Season {season:02}`. The `{series}` token reads the series title from Metadata.
 
-Click **Review outputs** to inspect paths, exact stream IDs, properties, metadata, and season decisions. Approve the exact plan and enqueue it as separate actions. **Queue** shows persisted progress, logs, and cancellation. Closing the browser leaves the service running.
+Click **Review outputs** to inspect paths, exact stream IDs, properties, metadata, and season decisions. Approve the exact plan and enqueue it as separate actions. **Queue** shows measured FFmpeg and MKVMerge progress, publication, logs, and cancellation. The batch bar counts terminal jobs as finished and shows published, failed, and cancelled totals separately. Closing the browser leaves the service running.
 
 ## CLI
 

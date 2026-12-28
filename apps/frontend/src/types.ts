@@ -64,10 +64,10 @@ export type AcquisitionJob = {
   error: string | null;
 };
 export type Tag = { name: string; value: string };
-export type EditableMetadata = { container_title?: string | null; extra_tags?: Tag[]; remove_tags?: string[] };
+export type EditableMetadata = { container_title?: string | null; format_tokens?: boolean; extra_tags?: Tag[]; remove_tags?: string[] };
 export type Metadata = {
   title: EditableMetadata & {title: string; year?: number|null; synopsis?: string|null; tvmaze_id?: number|null};
-  episodes?: (EditableMetadata & {episode: Episode; title: string; synopsis?: string|null; airdate?: string|null})[];
+  episodes?: (EditableMetadata & {episode: Episode; title?: string|null; synopsis?: string|null; airdate?: string|null})[];
 };
 export type SourceGroup = {
   id?: string;

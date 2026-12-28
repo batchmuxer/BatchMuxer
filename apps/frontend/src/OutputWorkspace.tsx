@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Api } from './api';
-import type { Episode, OutputNaming } from './types';
+import type { Episode, OutputNaming, Tag } from './types';
 import { episodeLabel } from './types';
+import { FormatTokens, insertToken } from './FormatTokens';
 
-type OutputRow = { episode: Episode | null; title: string | null; path: string; issues: string[] };
+type OutputRow = { episode: Episode | null; title: string | null; path: string; tags?: Tag[]; issues: string[] };
 
 export function OutputWorkspace({ api, request, series, pattern, naming, busy, onChange, onReview, onMetadata, children }: {
   api: Api;
@@ -18,6 +19,9 @@ export function OutputWorkspace({ api, request, series, pattern, naming, busy, o
   onMetadata: () => void;
   children: React.ReactNode;
 }) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const directoryInput = useRef<HTMLInputElement>(null);
+  const [formatField, setFormatField] = useState<'filename' | 'directory'>('filename');
   const [preview, setPreview] = useState<{ request: string; rows: OutputRow[]; error?: string } | null>(null);
   useEffect(() => {
     if (!request) return;
@@ -61,17 +65,16 @@ export function OutputWorkspace({ api, request, series, pattern, naming, busy, o
       </>}
       <div className="row-actions" aria-label="Output layout presets">
         <button type="button" onClick={() => onChange(pattern, { ...naming, directory_pattern: null })}>Flat layout</button>
-        {series && <button type="button" onClick={() => onChange(pattern, { ...naming, directory_pattern: '{series}/Season {season:02}' })}>Show and season folders</button>}
+        {series && <button type="button" onClick={() => onChange(pattern, { ...naming, directory_pattern: '{series}/Season {season_number:02}' })}>Show and season folders</button>}
       </div>
       <label className="field">Filename format
-        <input value={pattern} onChange={event => onChange(event.target.value, naming)}
+        <input ref={fileInput} onFocus={() => setFormatField('filename')} value={pattern} onChange={event => onChange(event.target.value, naming)}
           placeholder={series ? '{series} - {episode_label}' : '{title}{year_suffix}'} />
-        <small>{'{series} {title} {episode_title} {season:02} {episode:02} {resolution} {videoCodec} {audioCodec}'}</small>
       </label>
       <div className="columns">
         <label className="field">Directory format
-          <input aria-label="Directory format" value={naming.directory_pattern ?? ''} onChange={event => onChange(pattern, { ...naming, directory_pattern: event.target.value || null })}
-            placeholder={series ? '{series}/Season {season:02}' : '{title}'} />
+          <input ref={directoryInput} onFocus={() => setFormatField('directory')} aria-label="Directory format" value={naming.directory_pattern ?? ''} onChange={event => onChange(pattern, { ...naming, directory_pattern: event.target.value || null })}
+            placeholder={series ? '{series}/Season {season_number:02}' : '{title}'} />
         </label>
         <label className="field">Title separator
           <select value={naming.separator ?? ''} onChange={event => onChange(pattern, { ...naming, separator: (event.target.value || null) as OutputNaming['separator'] })}>
@@ -80,14 +83,24 @@ export function OutputWorkspace({ api, request, series, pattern, naming, busy, o
           </select>
         </label>
       </div>
+      <div className="format-control">
+        <small>Insert into {formatField === 'filename' ? 'filename' : 'directory'} format</small>
+        <FormatTokens series={series} onInsert={token => {
+          if (formatField === 'directory')
+            insertToken(naming.directory_pattern ?? '', token, directoryInput.current, directory_pattern =>
+              onChange(pattern, { ...naming, directory_pattern }));
+          else insertToken(pattern, token, fileInput.current, value => onChange(value, naming));
+        }} />
+      </div>
       {naming.mode !== 'standalone' && children}
       {current?.error && <p className="error" role="alert">{current.error}</p>}
       {request && !current && <p role="status">Updating output preview…</p>}
       {!request && <p className="muted">Choose a destination and select tracks in Multiplexer.</p>}
       {!!rows.length && <div className="table-wrap"><table aria-label="Output filenames">
-        <thead><tr><th>{series ? 'Episode' : 'Movie'}</th><th>Output path</th><th>Validation</th></tr></thead>
+        <thead><tr><th>{series ? 'Episode' : 'Movie'}</th><th>Output path</th>{naming.mode !== 'standalone' && <th>MKV metadata</th>}<th>Validation</th></tr></thead>
         <tbody>{rows.map(row => <tr key={`${episodeLabel(row.episode)}-${row.path}`}>
           <td>{row.episode ? episodeLabel(row.episode) : 'Movie'}</td><td title={row.path}>{row.path}</td>
+          {naming.mode !== 'standalone' && <td>{row.title || 'Empty title'}<small>{row.tags?.length || 0} tags</small></td>}
           <td>{row.issues.length ? row.issues.join('. ') : 'Ready'}</td>
         </tr>)}</tbody>
       </table></div>}

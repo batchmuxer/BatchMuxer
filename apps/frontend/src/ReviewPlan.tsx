@@ -56,7 +56,7 @@ export function ReviewPlan({ stored, busy, approver, confirmed, onApprover, onCo
           <td>{track.action === 'copy' ? 'Copy' : `Encode ${track.audio_codec?.toUpperCase()}`}</td><td>{job.extract && !track.audio_settings ? 'Native file' : trackSettings(track)}</td>
         </tr>)}</tbody>
       </table></div>
-      {job.title !== null && <p className="plan-meta"><strong>Container title</strong> {job.title || 'Clear title'}</p>}
+      {job.title !== null && <p className="plan-meta"><strong>Container title</strong> {job.title || 'Empty'}</p>}
       {job.tags.length > 0 && <div className="plan-meta">{job.tags.map(tag => <div key={tag.name}><strong>{tag.name}</strong> {tag.value}</div>)}</div>}
       {!!job.selection_notes?.length && <ul className="plan-meta">{job.selection_notes.map(note => <li key={note}>{note}</li>)}</ul>}
       {job.attachments.length > 0 && <div className="plan-meta"><strong>External attachments</strong>
