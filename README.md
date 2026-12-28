@@ -6,15 +6,18 @@ Local-first batch Matroska authoring for movies and series. One shared Python co
 
 ## Portable Ubuntu version
 
-Use `dist/BatchMuxer-0.1.0-ubuntu-x86_64.tar.xz` when available. Extract it and run:
+The current portable release is `0.1.0-r2`. From the repository root, verify, extract, and launch it:
 
 ```sh
-tar -xJf BatchMuxer-0.1.0-ubuntu-x86_64.tar.xz
-cd BatchMuxer-0.1.0-ubuntu-x86_64
+cd dist
+sha256sum -c BatchMuxer-0.1.0-r2-ubuntu-x86_64.tar.xz.sha256
+tar -xJf BatchMuxer-0.1.0-r2-ubuntu-x86_64.tar.xz
+cd BatchMuxer-0.1.0-r2-ubuntu-x86_64
+./BatchMuxer --version
 ./BatchMuxer --media-dir "/absolute/path/to/media"
 ```
 
-Open the local URL and enter the access token printed by the launcher. The bundle includes Python, the WebUI, FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip. It uses your existing browser. Its database and token live in `state/`. Run `./BatchMuxer --help` for headless mode, additional media roots and port selection. Tested on Ubuntu 26.04.1 x86-64.
+Open the local URL and enter the access token printed by the launcher. If port 8000 is busy, the launcher chooses a free port and prints its URL. The bundle includes Python, the WebUI, FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip. It uses your existing browser. Each extracted folder has its own database and token in `state/`. To reuse an older bundle's state, shut down its launcher first and pass `--state-dir /absolute/path/to/old/state` to the new one. Run `./BatchMuxer --help` for all options. Tested on Ubuntu 26.04.1 x86-64.
 
 To build the archive offline from this checkout using already installed development dependencies:
 

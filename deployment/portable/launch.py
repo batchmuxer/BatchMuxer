@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -14,6 +16,20 @@ from pathlib import Path
 from mux_server.app import create_app
 from mux_server.config import RootGuard, Settings
 from mux_server.launcher import serve
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
+
+
+def listen(port: int | None) -> socket.socket:
+    if port is not None:
+        return socket.create_server((HOST, port))
+    try:
+        return socket.create_server((HOST, DEFAULT_PORT))
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+    return socket.create_server((HOST, 0))
 
 
 def token_for(data: Path) -> str:
@@ -56,15 +72,17 @@ def open_browser(url: str) -> None:
 
 
 def main() -> None:
+    bundle = Path(__file__).resolve().parent
+    release = (bundle / "VERSION").read_text(encoding="utf-8").strip()
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=f"BatchMuxer portable {release}")
     parser.add_argument("--media-dir", type=Path, action="append", help="Authorize a media directory. Repeat for multiple roots.")
     parser.add_argument("--state-dir", type=Path, help="Store state outside the portable folder.")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, help="Listen on this port. Defaults to 8000 or a free port if 8000 is busy.")
     parser.add_argument("--no-open", action="store_true", help="Print the URL without opening a browser.")
     arguments = parser.parse_args()
-    if not 1 <= arguments.port <= 65535:
+    if arguments.port is not None and not 1 <= arguments.port <= 65535:
         parser.error("port must be between 1 and 65535")
-    bundle = Path(__file__).resolve().parent
     configured = Settings.from_env()
     roots = arguments.media_dir or configured.roots
     if not roots:
@@ -74,17 +92,23 @@ def main() -> None:
     preview = Settings(roots=tuple(roots), data_dir=data, workers=configured.workers,
                        allow_network=configured.allow_network, allow_tvmaze=configured.allow_tvmaze, frontend=bundle / "web")
     RootGuard(preview)
-    data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    token = token_for(data)
-    settings = Settings(token=token, roots=preview.roots, data_dir=data, workers=preview.workers,
-                        allow_network=preview.allow_network, allow_tvmaze=preview.allow_tvmaze, frontend=preview.frontend)
+    try:
+        listener = listen(arguments.port)
+    except OSError as error:
+        parser.exit(1, f"BatchMuxer could not listen on {HOST}:{arguments.port or DEFAULT_PORT}: {error.strerror}\n")
 
-    url = f"http://127.0.0.1:{arguments.port}"
-    print(f"BatchMuxer: {url}", flush=True)
-    print(f"Access token: {token}", flush=True)
-    if not arguments.no_open:
-        threading.Thread(target=open_browser, args=(url,), daemon=True).start()
-    serve(create_app(settings), host="127.0.0.1", port=arguments.port)
+    with listener:
+        data.mkdir(mode=0o700, parents=True, exist_ok=True)
+        token = token_for(data)
+        settings = Settings(token=token, roots=preview.roots, data_dir=data, workers=preview.workers,
+                            allow_network=preview.allow_network, allow_tvmaze=preview.allow_tvmaze, frontend=preview.frontend)
+        port = listener.getsockname()[1]
+        url = f"http://{HOST}:{port}"
+        print(f"BatchMuxer portable {release}: {url}", flush=True)
+        print(f"Access token: {token}", flush=True)
+        if not arguments.no_open:
+            threading.Thread(target=open_browser, args=(url,), daemon=True).start()
+        serve(create_app(settings), host=HOST, port=port, sock=listener)
 
 
 if __name__ == "__main__":

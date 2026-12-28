@@ -24,6 +24,7 @@ from packaging.requirements import Requirement
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LOADER = "ld-linux-x86-64.so.2"
+PORTABLE_REVISION = 2
 
 
 def command(*args: str, cwd: Path = REPO) -> str:
@@ -177,13 +178,16 @@ def main() -> None:
         parser.error("build the frontend with the installed Node dependencies first")
 
     version = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
-    name = f"BatchMuxer-{version}-ubuntu-x86_64"
+    release = f"{version}-r{PORTABLE_REVISION}"
+    name = f"BatchMuxer-{release}-ubuntu-x86_64"
     destination = args.out.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / (name + ".tar.xz")
     with tempfile.TemporaryDirectory(prefix="batchmuxer-portable-", dir=destination) as work:
         stage = Path(work)
-        build(stage / name, sevenzip.resolve(strict=True))
+        bundle = stage / name
+        build(bundle, sevenzip.resolve(strict=True))
+        (bundle / "VERSION").write_text(f"{release}\n", encoding="utf-8")
         draft = stage / archive.name
         archive_time = int(os.environ.get("SOURCE_DATE_EPOCH", str(int(time.time()))))
         subprocess.run(["tar", "--use-compress-program=xz -T2 -3", "--clamp-mtime",

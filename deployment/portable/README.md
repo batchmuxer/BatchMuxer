@@ -2,9 +2,11 @@
 
 Extract the archive to a writable folder and run `./BatchMuxer`. Open the printed
 local URL and paste the access token from the terminal. The launcher opens your
-browser automatically when a desktop opener is available.
+browser automatically when a desktop opener is available. If port 8000 is busy,
+the launcher chooses a free port. An explicitly requested port must be free.
 
 ```sh
+./BatchMuxer --version
 ./BatchMuxer --media-dir "/absolute/path/to/media"
 ./BatchMuxer --media-dir "/absolute/path/to/media" --port 8001 --no-open
 ./batchmuxer doctor

@@ -4,7 +4,7 @@ This is a source release checkpoint, not a signed production release or self-con
 
 | Area | Status | Evidence or next action |
 |---|---|---|
-| Python engine / CLI | Verified in Linux | Latest run passed 147 tests and 71 subtests. Three mux-writing cases were excluded and passed in an earlier approved run. |
+| Python engine / CLI | Verified in Linux | Latest run passed 149 tests and 71 subtests. Three media-writing cases were excluded and passed in an earlier approved run. |
 | Source acquisition | Verified on local fixtures | Native ZIP/HTTP and 7-Zip/Aria2 tests |
 | Real MKV production | Verified in Linux | FFmpeg audio conversion and MKVMerge assembly; FFprobe checked output |
 | Movie / multi-episode planning | Verified | Synthetic fixtures cover reordered streams and attachments. The 13-episode owner-provided season verified matching and review, with two approved outputs verified separately. |
@@ -18,10 +18,12 @@ This is a source release checkpoint, not a signed production release or self-con
 | Docker image and Compose runtime | Verified in Ubuntu WSL2 | Rootless Compose built the image, served the UI, authenticated requests, inspected a bind-mounted fixture and restored a draft after restart. The service ran as UID/GID 10001. |
 | Native extraction and track-only Matroska | Verified through review | FFprobe inspected authorized source files, and CLI and Chrome verified exact stream choices, output formats, paths and the approval boundary. Actual export is pending user execution. |
 | Episode metadata and progress | Verified in Linux | Two owner-approved subtitle-only MKVs were validated with FFprobe and MKVToolNix. The first has no container title or episode tags. The second has the exact formatted title and COMMENT tag. The source and fixture hashes matched. |
-| Ubuntu portable bundle | Verified on 26.04.1 x86-64 | Built offline from installed dependencies. Relocated launch, CLI, media tools, service state, and headed browser review were checked. |
+| Ubuntu portable bundle | Verified on 26.04.1 x86-64 | Release `0.1.0-r2` has a distinct archive and extraction folder. Verified its checksum, relocated launch, CLI and bundled media tools, and compared served HTML, JS and CSS against the production build. Headed Chrome exercised the Multiplexer, TVmaze controls, output review and live archive queue directly from the extracted release. |
 | TVmaze lookup and tag ordering | Verified offline | Default-visible lookup supports direct ID and name search. Fixture responses exercised ratings, descriptions, dates, episode ordering and selected tag ordering. |
 | Advanced reference and global tags | Verified on approved local media | MKVMerge produced a copied HEVC track with explicit display dimensions, a subtitle tag and nested global tag XML. The source digest matched. |
 | Queue transport | Verified in headed Chrome | One authenticated event stream delivered a real archive acquisition to completion. The browser made no GET polls to the job or acquisition list endpoints. |
+
+The portable launcher reserves its loopback port before requesting a browser. With a separate test service already listening on port 8000, the browser request targeted the fresh release on a free port. An explicit `--port 8000` returned a bind error without requesting a browser. The test left the older archive and extracted folder in place.
 
 ## Reproduce
 

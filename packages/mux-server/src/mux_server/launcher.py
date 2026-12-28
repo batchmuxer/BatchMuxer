@@ -1,5 +1,7 @@
 """Single-process local backend launcher for CLI and Tauri."""
 import argparse
+from socket import socket
+
 import uvicorn
 
 from .app import app
@@ -13,8 +15,9 @@ class LocalServer(uvicorn.Server):
         await super().shutdown(sockets=sockets)
 
 
-def serve(application, *, host: str, port: int) -> None:
-    LocalServer(uvicorn.Config(application, host=host, port=port, workers=1)).run()
+def serve(application, *, host: str, port: int, sock: socket | None = None) -> None:
+    server = LocalServer(uvicorn.Config(application, host=host, port=port, workers=1))
+    server.run(sockets=[sock] if sock is not None else None)
 
 
 def main() -> None:
