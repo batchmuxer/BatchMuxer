@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,6 +10,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -55,14 +57,53 @@ def _check(cancel: threading.Event, deadline: float) -> float:
     return remaining
 
 
+_MKVMERGE_PROGRESS = re.compile(rb"(?:#GUI#progress |Progress: )(\d{1,3})%")
+
+
+def _mkvmerge_percent(line: bytes) -> int | None:
+    match = _MKVMERGE_PROGRESS.fullmatch(line)
+    return min(100, int(match[1])) if match else None
+
+
+def _ffmpeg_percent(line: bytes, duration: float) -> int | None:
+    if duration <= 0:
+        return None
+    key, _, value = line.partition(b"=")
+    if key != b"out_time_us" or not value.isdigit() or len(value) > 18:
+        return None
+    return min(100, int(100 * int(value) / (duration * 1_000_000)))
+
+
 def _process(args: list[str], log: Path, *, cancel: threading.Event, deadline: float,
-             allowed: tuple[int, ...] = (0,)) -> int:
-    with log.open("ab") as f:
+             allowed: tuple[int, ...] = (0,), parse_percent: Callable[[bytes], int | None] | None = None,
+             on_percent: Callable[[int], None] | None = None) -> int:
+    with log.open("ab") as f, (log.open("rb") if parse_percent and on_percent else nullcontext()) as reader:
+        pending = b""
+        latest = 0
+        if reader is not None:
+            reader.seek(0, os.SEEK_END)
+
+        def sample_progress() -> None:
+            nonlocal pending, latest
+            if reader is None or parse_percent is None or on_percent is None:
+                return
+            data = reader.read(65536)
+            if not data:
+                return
+            lines = (pending + data).split(b"\n")
+            pending = lines.pop()[-8192:]
+            value = max((parse_percent(line.rstrip(b"\r")) or 0 for line in lines), default=0)
+            if value > latest:
+                latest = value
+                on_percent(value)
+
         with subprocess.Popen(args, shell=False, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT) as proc:
             try:
                 while proc.poll() is None:
                     _check(cancel, deadline)
-                    time.sleep(0.1)
+                    sample_progress()
+                    cancel.wait(0.25)
+                sample_progress()
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -132,8 +173,34 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
     error = None
     state = "failed"
 
+    latest = 0
+
     def progress(stage: str, percent: int, message: str) -> None:
-        callback(Progress(stage=stage, percent=percent, message=message))
+        nonlocal latest
+        current = max(latest, percent)
+        latest = current
+        callback(Progress(stage=stage, percent=current, message=message))
+
+    def run_stage(args: list[str], stage: str, start: int, end: int, message: str,
+                  *, duration: float | None = None, allowed: tuple[int, ...] = (0,)) -> int:
+        progress(stage, start, message)
+        parser = None
+        if stage == "mux":
+            args[1:1] = ["--gui-mode"]
+            parser = _mkvmerge_percent
+        elif duration is not None and duration > 0:
+            args[1:1] = ["-nostats", "-stats_period", "0.25", "-progress", "pipe:1"]
+
+            def parser(line: bytes) -> int | None:
+                return _ffmpeg_percent(line, duration)
+
+        def update(percent: int) -> None:
+            value = start + (end - start) * percent // 100
+            if value > latest:
+                progress(stage, value, message)
+
+        return _process(args, log, cancel=cancel, deadline=deadline, allowed=allowed,
+                        parse_percent=parser, on_percent=update)
 
     try:
         _check(cancel, deadline)
@@ -162,10 +229,10 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
             assert native is not None
             muxer, suffix = native
             output = temp / ("output" + suffix)
-            progress("extract", 35, f"Writing standalone {choice.kind.value} stream {choice.stream_index}")
             args = (audio_command(encoder, choice, output, muxer=muxer) if choice.action == TrackAction.ENCODE
                     else copy_track_command(encoder, choice, output, muxer=muxer))
-            _process(args, log, cancel=cancel, deadline=deadline)
+            run_stage(args, "extract", 10, 90, f"Writing standalone {choice.kind.value} stream {choice.stream_index}",
+                      duration=assets[choice.source_path].duration_seconds)
         else:
             assert executable is not None
             ids = {}
@@ -175,11 +242,13 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
                 path = choice.source_path
                 asset = assets[path]
                 stream_index = choice.stream_index
+                start_percent = 10 + 47 * index // len(job.tracks)
+                end_percent = 10 + 47 * (index + 1) // len(job.tracks)
                 if choice.action == TrackAction.ENCODE:
                     assert encoder is not None
-                    progress("encode", 10 + int(45 * index / len(job.tracks)), f"Encoding audio track {stream_index}")
                     path = temp / f"audio-{index}.mka"
-                    _process(audio_command(encoder, choice, path), log, cancel=cancel, deadline=deadline)
+                    run_stage(audio_command(encoder, choice, path), "encode", start_percent, end_percent,
+                              f"Encoding audio track {stream_index}", duration=asset.duration_seconds)
                     asset = probe(path, timeout=min(30, _check(cancel, deadline)))
                     audio = [s for s in asset.streams if s.kind == StreamKind.AUDIO]
                     if len(audio) != 1 or len(asset.streams) != 1:
@@ -194,10 +263,10 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
                 except AmbiguousTrackIdentity:
                     if not encoder or choice.kind == StreamKind.ATTACHMENT or choice.action != TrackAction.COPY:
                         raise
-                    progress("identify", 10, f"Isolating stream {stream_index} by FFprobe index")
                     path = temp / f"track-{index}.mkv"
-                    _process(copy_track_command(encoder, choice, path, muxer="matroska", keep_track_metadata=True),
-                             log, cancel=cancel, deadline=deadline)
+                    args = copy_track_command(encoder, choice, path, muxer="matroska", keep_track_metadata=True)
+                    run_stage(args, "isolate", start_percent, end_percent,
+                              f"Isolating stream {stream_index} by FFprobe index", duration=asset.duration_seconds)
                     isolated = probe(path, timeout=min(30, _check(cancel, deadline)))
                     source = next(s for s in asset.streams if s.index == stream_index)
                     if len(isolated.streams) != 1 or (isolated.streams[0].kind, isolated.streams[0].codec) != (source.kind, source.codec):
@@ -205,14 +274,13 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
                     info = identify(path, executable=executable, timeout=min(30, _check(cancel, deadline)))
                     mkv_id = translate_stream(isolated, isolated.streams[0].index, info)
                 mux_tracks.append(MuxTrack(path, mkv_id, choice))
-            progress("mux", 60, "Assembling Matroska with MKVMerge")
             output = temp / "output.mkv"
             tags = _tags_xml(job, temp / "tags.xml")
             args = build_mux_command(executable, job, tuple(mux_tracks), output, tags)
-            exit_code = _process(args, log, cancel=cancel, deadline=deadline, allowed=(0, 1))
+            exit_code = run_stage(args, "mux", 58, 90, "Assembling Matroska with MKVMerge", allowed=(0, 1))
             if exit_code == 1:
                 warning = "MKVMerge reported warnings; temporary output passed validation"
-        progress("validate", 85, "Validating temporary output")
+        progress("validate", 92, "Validating temporary output")
         if not output.is_file() or output.is_symlink():
             raise ExecutionError("muxer did not produce a regular output file")
         result = probe(output, timeout=min(30, _check(cancel, deadline)))
@@ -242,7 +310,7 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
         size = result.source.size
         require_approved_plan(plan, approval, job_id=job_id)
         _check(cancel, deadline)
-        progress("publish", 95, "Publishing without replacement")
+        progress("publish", 97, "Publishing without replacement")
         _check(cancel, deadline)
         # Same filesystem, no replacement. No unsafe rename fallback.
         os.link(output, job.output_path)

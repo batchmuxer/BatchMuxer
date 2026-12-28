@@ -397,7 +397,7 @@ class Store:
     def progress(self, identifier: UUID, progress: Progress) -> None:
         with self.sessions.begin() as db:
             db.execute(update(JobRow).where(JobRow.id == str(identifier), JobRow.state == "running")
-                       .values(stage=progress.stage, progress=progress.percent, message=progress.message, updated_at=_now()))
+                       .values(stage=progress.stage, progress=min(progress.percent, 99), message=progress.message, updated_at=_now()))
 
     def finish(self, identifier: UUID, result: JobResult | None, *, error: str | None = None) -> None:
         with self.sessions.begin() as db:

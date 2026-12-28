@@ -19,7 +19,7 @@ from mux_core.execution import execute_job, _process
 from mux_core.inspection import Inspection, inspect_session
 from mux_core.matching import EpisodeKey, match_session
 from mux_core.models import Session
-from mux_core.metadata import MetadataBundle, TitleMetadata, EpisodeMetadata, tvmaze_metadata, search_tvmaze
+from mux_core.metadata import MetadataBundle, TitleMetadata, EpisodeMetadata, TVmazeImportOptions, apply_tvmaze_metadata, tvmaze_metadata, search_tvmaze
 from mux_core.models import AudioSettings, ExternalAttachment, MuxPlan, OutputJob, SourceSnapshot, MediaAsset, Stream, Tag, TrackChoice
 from mux_core.muxing import Identification, IdentifiedTrack, MuxTrack, translate_stream, build_mux_command, identify
 from mux_core.output import OutputNaming, materialize_plan, preview_outputs, render_filename
@@ -46,10 +46,32 @@ class NamingMetadataTests(unittest.TestCase):
         from mux_core.matching import EpisodeKey
         show = {"id": 7, "name": "Demo", "premiered": "2020-01-01", "summary": "<p>A &amp; B</p>"}
         episode = {"season": 1, "number": 2, "name": "Second", "summary": "<b>Synopsis</b>", "airdate": "2020-01-02"}
-        with patch("mux_core.metadata._fetch", side_effect=[show, episode]):
-            result = tvmaze_metadata(7, (EpisodeKey(season=1, episode=2),), allow_network=True)
+        with patch("mux_core.metadata._fetch", side_effect=[show, [episode]]) as fetch:
+            result = tvmaze_metadata(7, (EpisodeKey(season=1, episode=2), EpisodeKey(season=1, episode=3)), allow_network=True)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], ["/shows/7", "/shows/7/episodes?specials=1"])
+        self.assertEqual(len(result.episodes), 1)
         self.assertEqual(result.title.synopsis, "A & B")
         self.assertEqual(result.episodes[0].title, "Second")
+
+    def test_tvmaze_applies_only_selected_tags_to_selected_episodes(self):
+        first, second = EpisodeKey.parse("S04E08"), EpisodeKey.parse("S04E09")
+        retrieved = MetadataBundle(title=TitleMetadata(title="Fetched Series", tvmaze_id=10), episodes=(
+            EpisodeMetadata(episode=first, title="Fetched {title}", synopsis="First description", tvmaze_id=15),
+            EpisodeMetadata(episode=second, title="Other title"),
+        ))
+        original = MetadataBundle(title=TitleMetadata(title="My Batch"), episodes=(
+            EpisodeMetadata(episode=first, title="My reference", container_title="Manual title",
+                            format_tokens=True, extra_tags=(Tag(name="COMMENT", value="Keep this"),)),
+        ))
+        result = apply_tvmaze_metadata(original, retrieved, TVmazeImportOptions(
+            episodes=(first,), reference_titles=False, tags=("EPISODE_TITLE", "TVMAZE_ID")))
+        self.assertEqual(result.title, original.title)
+        episode, = result.episodes
+        self.assertEqual(episode.title, "My reference")
+        self.assertEqual(episode.container_title, "Manual title")
+        self.assertEqual({tag.name: tag.value for tag in episode.extra_tags},
+                         {"COMMENT": "Keep this", "EPISODE_TITLE": "Fetched {{title}}", "TVMAZE_ID": "15"})
+
 
 
 class Fixture(unittest.TestCase):
@@ -226,7 +248,7 @@ class RealMediaTests(Fixture):
                               episodes=(EpisodeMetadata(episode=group.episode, title="Example / Title"),))
         output_dir = self.root / "new"
         options = {"output_dir": output_dir, "metadata": info,
-                   "pattern": "{show} S{season:02}E{episode:02} {title} {resolution} {videoCodec} {audioCodec}.mkv",
+                   "pattern": "{show} S{season:02}E{episode:02} {episode_title} {resolution} {videoCodec} {audioCodec}.mkv",
                    "naming": OutputNaming(directory_pattern="{show}/Season {season:02}", separator=".")}
         row, = preview_outputs(report, preview, **options)
         expected = output_dir / "Breaking.Bad" / "Season 01" / "Breaking.Bad S01E02 Example._.Title 64x48 ffv1 pcm_s16le.mkv"
@@ -387,11 +409,11 @@ class TrackOnlyOutputTests(Fixture):
         mkv = materialize_plan(inspection, resolved, output_dir=self.root)
         self.assertEqual([track.kind for track in mkv.jobs[0].tracks], ["audio", "subtitle", "video"])
 
-    def test_segment_title_and_tags_override_or_remove_generated_values(self):
+    def test_segment_title_and_tags_override_or_remove_batch_values(self):
         _, inspection, preview = self.fixture_selection()
         metadata = MetadataBundle(
             title=TitleMetadata(title="Fixture", year=2025, container_title="Season title",
-                                extra_tags=(Tag(name="SUMMARY", value="Session description"),)),
+                                extra_tags=(Tag(name="SUMMARY", value="Session description"), Tag(name="SERIES_TITLE", value="Explicit series"))),
             episodes=(EpisodeMetadata(episode=EpisodeKey.parse("S04E01"), title="An episode",
                 container_title="", remove_tags=("SERIES_TITLE", "DATE_RELEASED"),
                 extra_tags=(Tag(name="SUMMARY", value="Episode description"),)),),
@@ -403,6 +425,27 @@ class TrackOnlyOutputTests(Fixture):
         self.assertEqual(tags["SUMMARY"], "Episode description")
         self.assertNotIn("DATE_RELEASED", tags)
         self.assertNotIn("SERIES_TITLE", tags)
+
+    def test_reference_title_only_changes_episode_title_token_and_preserves_source(self):
+        _, inspection, preview = self.fixture_selection()
+        episode = EpisodeKey.parse("S04E01")
+        reference = EpisodeMetadata(episode=episode, title="Coast / sea", synopsis="Reference description",
+                                    airdate="2026-01-15")
+        metadata = MetadataBundle(title=TitleMetadata(title="Fixture", year=2026, tvmaze_id=77), episodes=(reference,))
+        plan = materialize_plan(inspection, preview, output_dir=self.root, metadata=metadata,
+                                pattern="{title} {season_number:02}x{episode_number:02} {episode_title}")
+        job = plan.jobs[0]
+        self.assertEqual(job.output_path.name, "Fixture 04x01 Coast _ sea.mkv")
+        self.assertEqual(job.title, "")
+        self.assertEqual(job.tags, ())
+
+        embedded = reference.model_copy(update={"format_tokens": True, "container_title": "{episode_label}: {epsode_title}",
+            "extra_tags": (Tag(name="COMMENT", value="Part {episeode_number:02}, {release_date}"),)})
+        plan = materialize_plan(inspection, preview, output_dir=self.root,
+                                metadata=metadata.model_copy(update={"episodes": (embedded,)}))
+        job = plan.jobs[0]
+        self.assertEqual(job.title, "S04E01: Coast / sea")
+        self.assertEqual(job.tags, (Tag(name="COMMENT", value="Part 01, 2026-01-15"),))
 
     def test_native_execution_copies_exact_ffprobe_index_and_validates_container(self):
         asset, inspection, preview = self.fixture_selection()

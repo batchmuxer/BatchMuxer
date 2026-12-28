@@ -15,15 +15,16 @@ from pydantic import Field
 from .errors import MetadataError, PlanSafetyError
 from .inspection import Inspection
 from .matching import EpisodeKey, blocking_issues
-from .metadata import EpisodeMetadata, MetadataBundle, TitleMetadata
+from .metadata import EditableTags, EpisodeMetadata, MetadataBundle, TitleMetadata
 from .models import (TRACK_FLAGS, Contract, ExternalAttachment, MediaAsset, MuxPlan,
                      OutputJob, SessionKind, Tag, TrackChoice, native_track_format)
 from .planning import plan_digest, validate_plan_files
 from .selection import SelectionPreview
 
-_FIELDS = {"title", "series", "year", "year_suffix", "season", "episode", "episode_label", "episode_title",
-           "resolution", "videoCodec", "audioCodec"}
-_LEGACY_SERIES_TOKEN = re.compile(r"(?<!\{)\{show\}(?!\})")
+_NUMBER_FIELDS = {"season", "episode", "season_number", "episode_number", "year"}
+_FIELDS = _NUMBER_FIELDS | {"title", "series", "year_suffix", "episode_label", "episode_title", "release_date",
+                           "resolution", "videoCodec", "audioCodec"}
+_ALIASES = {"show": "series", "epsode_title": "episode_title", "episeode_number": "episode_number"}
 _RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 
@@ -43,24 +44,33 @@ class OutputPreview(Contract):
     episode: EpisodeKey | None
     title: str | None
     path: Path
+    tags: tuple[Tag, ...] = ()
     issues: tuple[str, ...] = ()
 
 
-def _render_component(pattern: str, values: dict, *, filename: bool) -> str:
-    if not pattern or len(pattern) > 500 or "/" in pattern or "\\" in pattern:
-        raise MetadataError("output template component must be a single name")
-    pattern = _LEGACY_SERIES_TOKEN.sub("{series}", pattern)
+def _render_fields(pattern: str, values: dict[str, str | int]) -> str:
+    resolved = dict(values)
+    for alias, field in _ALIASES.items():
+        if field in values:
+            resolved[alias] = values[field]
     try:
         for _, field, spec, conversion in string.Formatter().parse(pattern):
             if field is None:
                 continue
-            if field not in _FIELDS or field not in values or conversion or (spec and (
-                field not in ("season", "episode", "year") or not re.fullmatch(r"(?:d|0?[1-4]d?)", spec)
+            canonical = _ALIASES.get(field, field)
+            if canonical not in _FIELDS or field not in resolved or conversion or (spec and (
+                canonical not in _NUMBER_FIELDS or not re.fullmatch(r"(?:d|0?[1-4]d?)", spec)
             )):
-                raise MetadataError("unknown or unsupported output naming token")
-        component = pattern.format_map(values)
+                raise MetadataError(f"unknown or unsupported formatting token {{{field}}}")
+        return pattern.format_map(resolved)
     except (ValueError, KeyError, TypeError) as exc:
-        raise MetadataError("invalid output filename pattern") from exc
+        raise MetadataError("invalid format or missing value for a token") from exc
+
+
+def _render_component(pattern: str, values: dict[str, str | int], *, filename: bool) -> str:
+    if not pattern or len(pattern) > 500 or "/" in pattern or "\\" in pattern:
+        raise MetadataError("output template component must be a single name")
+    component = _render_fields(pattern, values)
     if filename and not component.lower().endswith(".mkv"):
         component += ".mkv"
     if (not component or _INVALID.search(component) or component != component.strip(" .") or _RESERVED.match(component)
@@ -73,31 +83,33 @@ def render_filename(pattern: str, values: dict) -> str:
     return _render_component(pattern, values, filename=True)
 
 
-def _tags(metadata: MetadataBundle, episode: EpisodeKey | None, details: EpisodeMetadata | None) -> tuple[Tag, ...]:
+def _metadata_value(value: str, scope: EditableTags, values: dict[str, str | int]) -> str:
+    return _render_fields(value, values) if scope.format_tokens else value
+
+
+def _container_metadata(metadata: MetadataBundle, episode: EpisodeKey | None, details: EpisodeMetadata | None,
+                        values: dict[str, str | int]) -> tuple[str, tuple[Tag, ...]]:
     title = metadata.title
+    embedded_title = "" if episode is not None else title.title
     tags = {}
-    if title.year:
-        tags["DATE_RELEASED"] = str(title.year)
-    if title.synopsis:
-        tags["SUMMARY"] = title.synopsis
-    if title.tvmaze_id:
-        tags["TVMAZE_ID"] = str(title.tvmaze_id)
-    if episode is not None:
-        tags["PART_NUMBER"] = str(episode.episode)
-        tags["SEASON_NUMBER"] = str(episode.season)
-        tags["SERIES_TITLE"] = title.title
-        if details:
-            tags["EPISODE_TITLE"] = details.title
-            if details.synopsis:
-                tags["SUMMARY"] = details.synopsis
-            if details.airdate:
-                tags["DATE_RELEASED"] = details.airdate
+    if episode is None:
+        if title.year:
+            tags["DATE_RELEASED"] = str(title.year)
+        if title.synopsis:
+            tags["SUMMARY"] = title.synopsis
+        if title.tvmaze_id:
+            tags["TVMAZE_ID"] = str(title.tvmaze_id)
     for scope in (title, details):
-        if scope is not None:
-            for name in scope.remove_tags:
-                tags.pop(name, None)
-            tags.update((tag.name, tag.value) for tag in scope.extra_tags)
-    return tuple(Tag(name=k, value=v) for k, v in sorted(tags.items()))
+        if scope is None:
+            continue
+        if scope.container_title is not None:
+            embedded_title = _metadata_value(scope.container_title, scope, values)
+        for name in scope.remove_tags:
+            tags.pop(name, None)
+        tags.update((tag.name, _metadata_value(tag.value, scope, values)) for tag in scope.extra_tags)
+    if len(embedded_title) > 500 or "\x00" in embedded_title:
+        raise MetadataError("formatted container title must be at most 500 characters and contain no NUL")
+    return embedded_title, tuple(Tag(name=key, value=value) for key, value in sorted(tags.items()))
 
 
 def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, output_dir: str | Path,
@@ -157,14 +169,16 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
             raise MetadataError(f"{group.label}: select at least one {kinds} track for standalone output")
         details = episode_metadata.get(key) if key is not None else None
         title = metadata.title.title
-        values = {"title": _clean(title), "series": _clean(title), "year": metadata.title.year or "",
-                  "year_suffix": f" ({metadata.title.year})" if metadata.title.year else "",
-                  "resolution": "", "videoCodec": "", "audioCodec": ""}
+        values: dict[str, str | int] = {
+            "title": title, "series": title, "year": metadata.title.year or "",
+            "year_suffix": f" ({metadata.title.year})" if metadata.title.year else "",
+            "release_date": details.airdate if details and details.airdate else "",
+            "resolution": "", "videoCodec": "", "audioCodec": "",
+        }
         if group.episode:
-            values.update(season=group.episode.season, episode=group.episode.episode,
-                          episode_label=group.episode.label, episode_title=_clean(details.title) if details else group.episode.label)
-        if naming and details:
-            values["title"] = _clean(details.title)
+            values.update(season=group.episode.season, season_number=group.episode.season,
+                          episode=group.episode.episode, episode_number=group.episode.episode,
+                          episode_label=group.episode.label, episode_title=(details.title if details else None) or group.episode.label)
         video = next((choice for choice in choices if choice.kind == "video"), None)
         audio = next((choice for choice in choices if choice.kind == "audio"), None)
         if video:
@@ -172,24 +186,22 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
             values["resolution"] = f"{stream.width}x{stream.height}" if stream.width and stream.height else ""
             values["videoCodec"] = _clean(stream.codec or "")
         if audio:
-            values["audioCodec"] = _clean(audio.audio_codec or available[audio.source_path, audio.stream_index].codec or "")
+            values["audioCodec"] = audio.audio_codec or available[audio.source_path, audio.stream_index].codec or ""
+        # Naming sanitizes token values. Explicit MKV metadata uses the original text.
+        filename_values = {key: _clean(value) if isinstance(value, str) and key != "year_suffix" else value
+                           for key, value in values.items()}
         if naming and naming.separator:
             for field in ("title", "series", "episode_title"):
-                if field in values:
-                    values[field] = re.sub(r"\s+", naming.separator, values[field])
+                if field in filename_values:
+                    filename_values[field] = re.sub(r"\s+", naming.separator, str(filename_values[field]))
         directory = ()
         if naming and naming.directory_pattern:
             parts = naming.directory_pattern.split("/")
             if len(parts) > 16:
                 raise MetadataError("output directory template has too many components")
-            directory = tuple(_render_component(part, values, filename=False) for part in parts)
-        filename = render_filename(pattern or ("{series} - {episode_label}" if group.episode else "{title}{year_suffix}"), values)
-        job_title = f"{title} - {group.episode.label}" if group.episode else title
-        if details:
-            job_title += f" - {details.title}"
-        for scope in (metadata.title, details):
-            if scope is not None and scope.container_title is not None:
-                job_title = scope.container_title
+            directory = tuple(_render_component(part, filename_values, filename=False) for part in parts)
+        default_pattern = "{series} - {episode_label}" if group.episode else "{title}{year_suffix}"
+        filename = render_filename(pattern or default_pattern, filename_values)
         if extract:
             for index, choice in enumerate(choices, 1):
                 stream = available[choice.source_path, choice.stream_index]
@@ -206,10 +218,11 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
                 jobs.append((group.episode, OutputJob(id=uuid5(inspection.session.id, group.label + ":" + relative),
                     output_path=root.joinpath(*directory, track_name), tracks=(choice,), extract=True, selection_notes=entry.notes)))
             continue
+        job_title, tags = _container_metadata(metadata, group.episode, details, values)
         relative = "/".join((*directory, filename))
         job = OutputJob(id=uuid5(inspection.session.id, group.label + ":" + relative),
                         output_path=root.joinpath(*directory, filename), tracks=tuple(choices), title=job_title,
-                        tags=_tags(metadata, group.episode, details), attachments=attachments, selection_notes=entry.notes)
+                        tags=tags, attachments=attachments, selection_notes=entry.notes)
         jobs.append((group.episode, job))
     return assets, jobs
 
@@ -229,7 +242,7 @@ def _output_previews(jobs: list[tuple[EpisodeKey | None, OutputJob]]) -> tuple[O
             issues.append("output path contains a symlink alias")
         if any(parent.exists() and not parent.is_dir() for parent in path.parents):
             issues.append("an output parent path is not a directory")
-        previews.append(OutputPreview(episode=episode, title=job.title, path=path, issues=tuple(issues)))
+        previews.append(OutputPreview(episode=episode, title=job.title, path=path, tags=job.tags, issues=tuple(issues)))
     return tuple(previews)
 
 

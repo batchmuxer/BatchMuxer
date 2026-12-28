@@ -7,7 +7,7 @@ import re
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
 from pydantic import Field, model_validator
@@ -19,6 +19,7 @@ from .models import Contract, Tag
 
 class EditableTags(Contract):
     container_title: str | None = Field(default=None, max_length=500)
+    format_tokens: bool = False
     extra_tags: tuple[Tag, ...] = ()
     remove_tags: tuple[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,79}$")], ...] = ()
 
@@ -46,9 +47,11 @@ class TitleMetadata(EditableTags):
 
 class EpisodeMetadata(EditableTags):
     episode: EpisodeKey
-    title: str = Field(min_length=1, max_length=500)
+    # Used for naming and opt-in formats. It is independent of the MKV container title.
+    title: str | None = Field(default=None, max_length=500)
     synopsis: str | None = Field(default=None, max_length=16000)
     airdate: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    tvmaze_id: int | None = Field(default=None, gt=0)
 
 
 class MetadataBundle(Contract):
@@ -130,14 +133,70 @@ def tvmaze_metadata(show_id: int, episodes: tuple[EpisodeKey, ...] = (), *, allo
         show = _show(_fetch(f"/shows/{show_id}", allow_network=allow_network))
         if show.tvmaze_id != show_id:
             raise MetadataError("TVmaze show ID mismatch")
-        result = []
-        for key in episodes:
-            data = _fetch(f"/shows/{show_id}/episodebynumber?" + urlencode({"season": key.season, "number": key.episode}),
-                          allow_network=allow_network)
-            if data["season"] != key.season or data["number"] != key.episode:
-                raise MetadataError("TVmaze episode identity mismatch")
-            result.append(EpisodeMetadata(episode=key, title=data["name"], synopsis=_summary(data.get("summary")),
-                                          airdate=data.get("airdate") or None))
-        return MetadataBundle(title=show, episodes=tuple(result))
+        if not episodes:
+            return MetadataBundle(title=show)
+        data = _fetch(f"/shows/{show_id}/episodes?specials=1", allow_network=allow_network)
+        if not isinstance(data, list):
+            raise MetadataError("invalid TVmaze episode list")
+        wanted = {key.sort_key: key for key in episodes}
+        matched = {}
+        for item in data:
+            season, number = item.get("season"), item.get("number")
+            if type(season) is not int or type(number) is not int or (season, number) not in wanted:
+                continue
+            key = wanted[season, number]
+            if key.sort_key in matched:
+                raise MetadataError(f"TVmaze returned multiple entries for {key.label}")
+            matched[key.sort_key] = EpisodeMetadata(episode=key, title=item["name"],
+                synopsis=_summary(item.get("summary")), airdate=item.get("airdate") or None, tvmaze_id=item.get("id"))
+        return MetadataBundle(title=show, episodes=tuple(matched[key.sort_key] for key in episodes if key.sort_key in matched))
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise MetadataError("invalid TVmaze metadata response") from exc
+
+TVmazeTag = Literal["EPISODE_TITLE", "PART_NUMBER", "SEASON_NUMBER", "SERIES_TITLE",
+                    "DATE_RELEASED", "SUMMARY", "TVMAZE_ID", "TVMAZE_SERIES_ID"]
+
+
+class TVmazeImportOptions(Contract):
+    episodes: tuple[EpisodeKey, ...] = ()
+    reference_titles: bool = True
+    series_title: bool = False
+    tags: tuple[TVmazeTag, ...] = ()
+
+
+def apply_tvmaze_metadata(current: MetadataBundle, retrieved: MetadataBundle,
+                          options: TVmazeImportOptions) -> MetadataBundle:
+    selected = {key.sort_key for key in options.episodes}
+    available = {entry.episode.sort_key for entry in retrieved.episodes}
+    if selected - available:
+        raise MetadataError("choose episodes present in the TVmaze preview")
+
+    title = current.title
+    if options.series_title:
+        title = title.model_copy(update={"title": retrieved.title.title, "year": retrieved.title.year,
+                                         "tvmaze_id": retrieved.title.tvmaze_id})
+    episodes = {entry.episode.sort_key: entry for entry in current.episodes}
+    for fetched in retrieved.episodes:
+        key = fetched.episode.sort_key
+        if key not in selected:
+            continue
+        values = {"EPISODE_TITLE": fetched.title, "PART_NUMBER": str(fetched.episode.episode),
+                  "SEASON_NUMBER": str(fetched.episode.season), "SERIES_TITLE": retrieved.title.title,
+                  "DATE_RELEASED": fetched.airdate, "SUMMARY": fetched.synopsis,
+                  "TVMAZE_ID": str(fetched.tvmaze_id) if fetched.tvmaze_id else None,
+                  "TVMAZE_SERIES_ID": str(retrieved.title.tvmaze_id) if retrieved.title.tvmaze_id else None}
+        old = episodes.get(key, EpisodeMetadata(episode=fetched.episode))
+        tags = {tag.name: tag for tag in old.extra_tags}
+        replaced = set()
+        for name in options.tags:
+            value = values[name]
+            if value:
+                if old.format_tokens:
+                    value = value.replace("{", "{{").replace("}", "}}")
+                tags[name] = Tag(name=name, value=value)
+                replaced.add(name)
+        updates = {"extra_tags": tuple(tags.values()), "remove_tags": tuple(tag for tag in old.remove_tags if tag not in replaced)}
+        if options.reference_titles:
+            updates.update(title=fetched.title, synopsis=fetched.synopsis, airdate=fetched.airdate, tvmaze_id=fetched.tvmaze_id)
+        episodes[key] = EpisodeMetadata.model_validate({**old.model_dump(), **updates})
+    return MetadataBundle(title=title, episodes=tuple(episodes.values()))

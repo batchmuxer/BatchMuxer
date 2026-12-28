@@ -11,11 +11,11 @@ import unittest
 from pathlib import Path
 
 from mux_core.errors import ExecutionCancelled
-from mux_core.execution import execute_job, _process
+from mux_core.execution import _ffmpeg_percent, _mkvmerge_percent, execute_job, _process
 from mux_core.inspection import inspect_session
 from mux_core.matching import EpisodeKey
 from mux_core.metadata import MetadataBundle, TitleMetadata, EpisodeMetadata
-from mux_core.models import ExternalAttachment, SourceSnapshot, TrackChoice
+from mux_core.models import Tag, ExternalAttachment, SourceSnapshot, TrackChoice
 from mux_core.output import materialize_plan
 from mux_core.planning import approve_plan
 from mux_core.probing import probe
@@ -52,7 +52,8 @@ class RealBatchTests(unittest.TestCase):
             extra=TrackChoice(source_path=subtitle,stream_index=companion.streams[0].index,kind="subtitle",language="eng",forced=True)
             preview=preview_selection(report.matches,template,[EpisodeOverride(episode=second.episode,additional_tracks=(extra,))])
             self.assertTrue(preview.ready)
-            metadata=MetadataBundle(title=TitleMetadata(title="Demo",year=2021,synopsis="Synthetic series"),
+            metadata=MetadataBundle(title=TitleMetadata(title="Demo",year=2021,container_title="{episode_title}",
+                    format_tokens=True,extra_tags=(Tag(name="DATE_RELEASED",value="{year}"),)),
                     episodes=(EpisodeMetadata(episode=EpisodeKey(season=1,episode=1),title="One"),
                               EpisodeMetadata(episode=EpisodeKey(season=1,episode=2),title="Two")))
             plan=materialize_plan(report,preview,output_dir=root/"out",metadata=metadata,
@@ -75,6 +76,20 @@ class RealBatchTests(unittest.TestCase):
 
 
 class ProcessCancellationTests(unittest.TestCase):
+    def test_process_reports_progress_and_keeps_tool_log(self):
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "proc.log"
+            updates = []
+            script = ("import time; print('#GUI#progress 21%', flush=True); time.sleep(0.35); "
+                      "print('#GUI#progress 9%', flush=True); time.sleep(0.35); print('#GUI#progress 100%', flush=True)")
+            self.assertEqual(_process([sys.executable, "-c", script], log, cancel=threading.Event(),
+                deadline=time.monotonic() + 10, parse_percent=_mkvmerge_percent, on_percent=updates.append), 0)
+            self.assertEqual(updates, [21, 100])
+            self.assertIn("#GUI#progress 9%", log.read_text())
+            self.assertEqual(_ffmpeg_percent(b"out_time_us=500000", 2), 25)
+            self.assertIsNone(_ffmpeg_percent(b"out_time_us=N/A", 2))
+
     def test_running_process_cancelled(self):
         import sys
         with tempfile.TemporaryDirectory() as d:

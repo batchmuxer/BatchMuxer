@@ -21,7 +21,7 @@ from mux_core.drafts import DraftAttachment, DraftSettings, SessionDraft, Worksp
 from mux_core.errors import BatchMuxerError, DraftConflict, StoreError
 from mux_core.inspection import Inspection, inspect_inventory, inspect_session
 from mux_core.matching import EpisodeKey, MatchOptions
-from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
+from mux_core.metadata import MetadataBundle, TVmazeImportOptions, apply_tvmaze_metadata, search_tvmaze, tvmaze_metadata
 from mux_core.models import Contract, ExternalAttachment, SessionKind, SourceSnapshot, TrackChoice
 from mux_core.output import OutputNaming, OutputPreview, materialize_plan, preview_outputs
 from mux_core.scheduler import Scheduler
@@ -141,6 +141,12 @@ class MetadataRequest(Contract):
     session_id: UUID
     show_id: int = Field(gt=0)
     allow_network: bool = False
+
+
+class TVmazeApplyRequest(Contract):
+    current: MetadataBundle
+    retrieved: MetadataBundle
+    options: TVmazeImportOptions
 
 
 class DraftRevision(Contract):
@@ -519,6 +525,10 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
             raise StoreError("TVmaze network access disabled or not explicitly authorized")
         report = check_inspection(store().get_inspection(request.session_id))
         return tvmaze_metadata(request.show_id, tuple(g.episode for g in report.matches.groups if g.episode), allow_network=True)
+
+    @app.post("/api/metadata/apply-tvmaze", dependencies=auth)
+    def apply_tvmaze(request: TVmazeApplyRequest) -> MetadataBundle:
+        return apply_tvmaze_metadata(request.current, request.retrieved, request.options)
 
     @app.get("/api/plans", dependencies=auth)
     def plans():
