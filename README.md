@@ -58,19 +58,21 @@ Write-Host "Local access token: $env:BATCHMUXER_TOKEN"
 uv run batchmuxer-server
 ```
 
-Open **http://127.0.0.1:8000/** and enter your local token. Use paths inside the configured media directory. The token is held in UI memory, not permanent browser storage. Keep the service loopback-only and your token private. Network acquisition and TVmaze requests are off by default.
+Open **http://127.0.0.1:8000/** and enter your local token. Use paths inside the configured media directory. The token is held in UI memory, not permanent browser storage. Keep the service loopback-only and your token private. Direct URL acquisition is off by default. TVmaze sends a request when you choose Search or Fetch episode details.
 
 1. Add files, directories, archives, or URLs in **Sources**, choose Movie or Series, then inspect and match.
 2. Select tracks in **Multiplexer** and edit audio, flags, and episode overrides. Batch selection updates automatically.
 3. Use **File → Export settings** to save your work and **File → Import settings** to reopen it.
 4. Configure your destination and format in **Output**, then click **Review outputs**.
-5. Approve the exact tracks and output paths, then enqueue. The **Queue** shows per-file progress, batch completion, and published, failed, and cancelled counts.
+5. Approve the exact tracks and output paths, then enqueue. The **Queue** shows per-file progress, batch completion, and published, failed, and cancelled counts over one event stream.
 
 ### Episode titles and TVmaze
 
 In **Metadata**, paste bulk reference titles for the `{episode_title}` filename token. Use `{season_number:02}` and `{episode_number:02}` for zero-padded numbers. Series MKVs start with an empty container title and no episode tags. Set a batch default or edit individual episodes under **Embedded episode metadata**. Enable **Format title and tag values** to use the same tokens explicitly in those fields.
 
-Local processing works offline. When you want to look up metadata, start BatchMuxer with `BATCHMUXER_ALLOW_NETWORK=1`. In Metadata, search TVmaze, select the show, then preview and choose the episodes and specific tags to apply. All embed tag choices start unchecked. [TVmaze API](https://www.tvmaze.com/api)
+In **Metadata → TVmaze episode lookup**, enter a TVmaze show ID directly or search by name and select a result. **Fetch episode details** previews the name, description, rating, and release date. Sort the episodes, choose which reference fields and embedded tags to apply, and reorder the selected tags. All embed tag choices start unchecked. Set `BATCHMUXER_ALLOW_TVMAZE=0` to disable lookups on the service. [TVmaze API](https://www.tvmaze.com/api)
+
+The WebUI and Tauri window use the same Multiplexer layout. Use **Tracks** for the reference editor and **Attachments** to add files. The track editor exposes applicable timing, display, color, audio, subtitle, and tag controls. The global tags editor accepts MKVToolNix XML. [MKVToolNix option reference](https://mkvtoolnix.download/doc/mkvmerge.html)
 
 The service never overwrites an existing output. It requires a separate state directory and a destination filesystem supporting hard links.
 

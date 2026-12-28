@@ -11,10 +11,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-import uvicorn
-
 from mux_server.app import create_app
 from mux_server.config import RootGuard, Settings
+from mux_server.launcher import serve
 
 
 def token_for(data: Path) -> str:
@@ -73,19 +72,19 @@ def main() -> None:
         roots[0].mkdir(exist_ok=True)
     data = arguments.state_dir or Path(os.environ.get("BATCHMUXER_DATA_DIR", bundle / "state")).expanduser().absolute()
     preview = Settings(roots=tuple(roots), data_dir=data, workers=configured.workers,
-                       allow_network=configured.allow_network, frontend=bundle / "web")
+                       allow_network=configured.allow_network, allow_tvmaze=configured.allow_tvmaze, frontend=bundle / "web")
     RootGuard(preview)
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     token = token_for(data)
     settings = Settings(token=token, roots=preview.roots, data_dir=data, workers=preview.workers,
-                        allow_network=preview.allow_network, frontend=preview.frontend)
+                        allow_network=preview.allow_network, allow_tvmaze=preview.allow_tvmaze, frontend=preview.frontend)
 
     url = f"http://127.0.0.1:{arguments.port}"
     print(f"BatchMuxer: {url}", flush=True)
     print(f"Access token: {token}", flush=True)
     if not arguments.no_open:
         threading.Thread(target=open_browser, args=(url,), daemon=True).start()
-    uvicorn.run(create_app(settings), host="127.0.0.1", port=arguments.port, workers=1)
+    serve(create_app(settings), host="127.0.0.1", port=arguments.port)
 
 
 if __name__ == "__main__":

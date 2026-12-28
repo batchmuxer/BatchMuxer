@@ -14,6 +14,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import time
 import tomllib
 from importlib.metadata import distribution
 from pathlib import Path
@@ -184,7 +185,9 @@ def main() -> None:
         stage = Path(work)
         build(stage / name, sevenzip.resolve(strict=True))
         draft = stage / archive.name
-        subprocess.run(["tar", "--use-compress-program=xz -T2", "-cf", str(draft), "-C", work, name], check=True)
+        archive_time = int(os.environ.get("SOURCE_DATE_EPOCH", str(int(time.time()))))
+        subprocess.run(["tar", "--use-compress-program=xz -T2 -3", "--clamp-mtime",
+                        f"--mtime=@{archive_time}", "-cf", str(draft), "-C", work, name], check=True)
         os.replace(draft, archive)
     with archive.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
