@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 from zipfile import ZipFile
+from unittest.mock import patch
 
 import httpx
 from alembic import command
@@ -46,6 +47,24 @@ class StoreTests(unittest.TestCase):
     def approved(self):
         stored = self.store.save_plan(self.plan)
         return self.store.approve(self.plan.id,digest=stored.digest,approved_by="operator",confirm=True)
+
+    def test_queue_notifications_only_follow_committed_queue_mutations(self):
+        notifications = []
+        store = Store(self.root / "notifying.sqlite", on_queue_change=lambda: notifications.append(True))
+        self.addCleanup(store.close)
+        self.assertIsNone(store.claim())
+        stored = store.save_plan(self.plan)
+        store.approve(self.plan.id, digest=stored.digest, approved_by="test", confirm=True)
+        self.assertEqual(notifications, [])
+        job, = store.enqueue(self.plan.id)
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(store.claim().id, job.id)
+        self.assertEqual(len(notifications), 2)
+        store.progress(job.id, Progress(stage="mux", percent=75, message="Writing"))
+        self.assertEqual(len(notifications), 3)
+        self.assertEqual(store.get_job(job.id).progress, 75)
+        store.finish(job.id, None, error="Test failure")
+        self.assertEqual(len(notifications), 4)
 
     def test_persist_roundtrip_and_migration(self):
         saved = self.approved()
@@ -352,6 +371,27 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reopened.drafts()[0].settings.pattern, "Revised")
             finally:
                 reopened.close()
+
+    async def test_tvmaze_has_separate_explicit_network_permission(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            media = base / "media"
+            media.mkdir()
+            token = "test-token-long-enough"
+            app = create_app(Settings(token=token, roots=(media,), data_dir=base / "state"))
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                             headers={"Authorization": f"Bearer {token}"}) as client:
+                    config = (await client.get("/api/config")).json()
+                    self.assertFalse(config["allow_network"])
+                    self.assertTrue(config["allow_tvmaze"])
+                    with patch("mux_core.metadata._fetch", return_value=[{"show": {"id": 7, "name": "Example"}}]) as fetch:
+                        self.assertEqual((await client.get("/api/metadata/search?q=Example")).status_code, 400)
+                        fetch.assert_not_called()
+                        result = await client.get("/api/metadata/search?q=Example&allow_network=true")
+                        self.assertEqual(result.status_code, 200, result.text)
+                        self.assertEqual(result.json()[0]["tvmaze_id"], 7)
+                        fetch.assert_called_once()
 
     async def test_settings_file_roundtrip_reviews_without_a_saved_template(self):
         with tempfile.TemporaryDirectory() as directory:

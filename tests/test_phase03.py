@@ -27,6 +27,7 @@ from mux_core.planning import approve_plan, plan_digest
 from mux_core.probing import probe
 from mux_core.selection import GroupSelection, SelectionPreview, derive_template, preview_selection
 from mux_core.validation import validate_output
+from mux_core.tag_xml import parse_tags
 
 
 class NamingMetadataTests(unittest.TestCase):
@@ -52,6 +53,30 @@ class NamingMetadataTests(unittest.TestCase):
         self.assertEqual(len(result.episodes), 1)
         self.assertEqual(result.title.synopsis, "A & B")
         self.assertEqual(result.episodes[0].title, "Second")
+
+    def test_tvmaze_preserves_optional_fields_and_selected_tag_order(self):
+        episode = EpisodeKey.parse("S03E02")
+        retrieved = MetadataBundle(title=TitleMetadata(title="Fetched", tvmaze_id=4), episodes=(
+            EpisodeMetadata(episode=episode, title="New", synopsis="Description", rating=8.4, airdate="2020-05-01"),
+        ))
+        current = MetadataBundle(title=TitleMetadata(title="Manual"), episodes=(EpisodeMetadata(episode=episode, title="Keep"),))
+        options = TVmazeImportOptions(episodes=(episode,), reference_fields=("airdate",), tags=("RATING", "SUMMARY"))
+        result = apply_tvmaze_metadata(current, retrieved, options).episodes[0]
+        self.assertEqual(result.title, "Keep")
+        self.assertEqual(result.airdate, "2020-05-01")
+        self.assertIsNone(result.rating)
+        self.assertEqual([(tag.name, tag.value) for tag in result.extra_tags],
+                         [("RATING", "8.4"), ("SUMMARY", "Description")])
+
+    def test_tag_xml_supports_inline_binary_and_rejects_file_reads(self):
+        xml = '<Tags><Tag><Simple><Name>BINARY_TEST</Name><Binary>aGk=</Binary></Simple></Tag></Tags>'
+        self.assertEqual(parse_tags(xml).findtext(".//Binary"), "aGk=")
+        with self.assertRaisesRegex(ValueError, "inline base64"):
+            parse_tags(xml.replace("aGk=", "@/etc/passwd"))
+        with self.assertRaisesRegex(ValueError, "self-contained"):
+            parse_tags('<!DOCTYPE Tags [<!ENTITY test "expanded">]>' + xml)
+        with self.assertRaisesRegex(ValueError, "UID targets"):
+            parse_tags(xml.replace("<Tag>", "<Tag><Targets><TrackUID>8</TrackUID></Targets>"))
 
     def test_tvmaze_applies_only_selected_tags_to_selected_episodes(self):
         first, second = EpisodeKey.parse("S04E08"), EpisodeKey.parse("S04E09")
@@ -99,6 +124,23 @@ class Fixture(unittest.TestCase):
 
 
 class MappingTests(Fixture):
+    def test_reference_mux_options_are_validated_and_bound_to_translated_track_ids(self):
+        asset = self.asset()
+        path = asset.source.path
+        video = TrackChoice(source_path=path, stream_index=8, kind="video",
+                            mux_options={"display_dimensions": "1280x650", "cues": "all", "sync_factor": "1000/1001"})
+        job = OutputJob(output_path=self.root / "out.mkv", tracks=(video,))
+        self.assertEqual(job.required_schema_version, 4)
+        args = build_mux_command("mkvmerge", job, (MuxTrack(path, 37, video),), self.root / "temporary.mkv")
+        self.assertEqual(args[args.index("--display-dimensions") + 1], "37:1280x650")
+        self.assertEqual(args[args.index("--cues") + 1], "37:all")
+        self.assertEqual(args[args.index("--sync") + 1], "37:0,1000/1001")
+        with self.assertRaises(ValidationError):
+            TrackChoice(source_path=path, stream_index=8, kind="video",
+                        mux_options={"fix_bitstream_timing_information": "yes"})
+        with self.assertRaises(ValidationError):
+            TrackChoice(source_path=path, stream_index=8, kind="video", mux_options={"audio_emphasis": "none"})
+
     def test_non_equivalent_ids(self):
         asset = self.asset()
         info = Identification((IdentifiedTrack(42, "video", "V_MPEG4/ISO/AVC", "AVC/H.264", {"pixel_dimensions":"64x48"}),

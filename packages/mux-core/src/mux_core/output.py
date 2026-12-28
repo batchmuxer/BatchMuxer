@@ -18,12 +18,13 @@ from .matching import EpisodeKey, blocking_issues
 from .metadata import EditableTags, EpisodeMetadata, MetadataBundle, TitleMetadata
 from .models import (TRACK_FLAGS, Contract, ExternalAttachment, MediaAsset, MuxPlan,
                      OutputJob, SessionKind, Tag, TrackChoice, native_track_format)
+from .track_options import validate_options
 from .planning import plan_digest, validate_plan_files
 from .selection import SelectionPreview
 
 _NUMBER_FIELDS = {"season", "episode", "season_number", "episode_number", "year"}
 _FIELDS = _NUMBER_FIELDS | {"title", "series", "year_suffix", "episode_label", "episode_title", "release_date",
-                           "resolution", "videoCodec", "audioCodec"}
+                           "resolution", "videoCodec", "audioCodec", "rating"}
 _ALIASES = {"show": "series", "epsode_title": "episode_title", "episeode_number": "episode_number"}
 _RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
@@ -45,6 +46,7 @@ class OutputPreview(Contract):
     title: str | None
     path: Path
     tags: tuple[Tag, ...] = ()
+    global_xml: bool = False
     issues: tuple[str, ...] = ()
 
 
@@ -88,7 +90,7 @@ def _metadata_value(value: str, scope: EditableTags, values: dict[str, str | int
 
 
 def _container_metadata(metadata: MetadataBundle, episode: EpisodeKey | None, details: EpisodeMetadata | None,
-                        values: dict[str, str | int]) -> tuple[str, tuple[Tag, ...]]:
+                        values: dict[str, str | int]) -> tuple[str, tuple[Tag, ...], str | None]:
     title = metadata.title
     embedded_title = "" if episode is not None else title.title
     tags = {}
@@ -109,7 +111,8 @@ def _container_metadata(metadata: MetadataBundle, episode: EpisodeKey | None, de
         tags.update((tag.name, _metadata_value(tag.value, scope, values)) for tag in scope.extra_tags)
     if len(embedded_title) > 500 or "\x00" in embedded_title:
         raise MetadataError("formatted container title must be at most 500 characters and contain no NUL")
-    return embedded_title, tuple(Tag(name=key, value=value) for key, value in sorted(tags.items()))
+    xml = details.global_tags_xml if details and details.global_tags_xml is not None else title.global_tags_xml
+    return embedded_title, tuple(Tag(name=key, value=value) for key, value in tags.items()), xml or None
 
 
 def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, output_dir: str | Path,
@@ -152,6 +155,8 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
             if extract:
                 if track.kind not in standalone_kinds:
                     continue
+                if track.mux_options:
+                    raise MetadataError(f"{group.label}: these track controls require Matroska output")
                 if track.delay_ms not in (None, 0):
                     raise MetadataError(f"{group.label}: synchronization delay requires Matroska output")
                 for field in ("language", "title", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS):
@@ -163,7 +168,19 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
                 for field in ("default", "forced"):
                     if data[field] is None:
                         data[field] = getattr(stream.disposition, field)
+            if track.mux_options:
+                codec = track.audio_codec or stream.codec
+                try:
+                    validate_options(track.kind, track.mux_options, codec=codec, check_codec=True)
+                except ValueError as exc:
+                    raise MetadataError(f"{group.label}: {exc}") from exc
             choices.append(TrackChoice.model_validate(data))
+        fourcc_by_source: dict[Path, set[str | None]] = {}
+        for choice in choices:
+            if choice.kind == "video":
+                fourcc_by_source.setdefault(choice.source_path, set()).add(choice.mux_options.get("fourcc"))
+        if any(len(values) > 1 for values in fourcc_by_source.values()):
+            raise MetadataError(f"{group.label}: all selected video tracks from one input must share a FourCC override")
         if extract and not choices:
             kinds = " or ".join(sorted(standalone_kinds))
             raise MetadataError(f"{group.label}: select at least one {kinds} track for standalone output")
@@ -173,6 +190,7 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
             "title": title, "series": title, "year": metadata.title.year or "",
             "year_suffix": f" ({metadata.title.year})" if metadata.title.year else "",
             "release_date": details.airdate if details and details.airdate else "",
+            "rating": f"{details.rating:g}" if details and details.rating is not None else "",
             "resolution": "", "videoCodec": "", "audioCodec": "",
         }
         if group.episode:
@@ -218,11 +236,11 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
                 jobs.append((group.episode, OutputJob(id=uuid5(inspection.session.id, group.label + ":" + relative),
                     output_path=root.joinpath(*directory, track_name), tracks=(choice,), extract=True, selection_notes=entry.notes)))
             continue
-        job_title, tags = _container_metadata(metadata, group.episode, details, values)
+        job_title, tags, xml = _container_metadata(metadata, group.episode, details, values)
         relative = "/".join((*directory, filename))
         job = OutputJob(id=uuid5(inspection.session.id, group.label + ":" + relative),
                         output_path=root.joinpath(*directory, filename), tracks=tuple(choices), title=job_title,
-                        tags=tags, attachments=attachments, selection_notes=entry.notes)
+                        tags=tags, attachments=attachments, selection_notes=entry.notes, global_tags_xml=xml)
         jobs.append((group.episode, job))
     return assets, jobs
 
@@ -242,7 +260,7 @@ def _output_previews(jobs: list[tuple[EpisodeKey | None, OutputJob]]) -> tuple[O
             issues.append("output path contains a symlink alias")
         if any(parent.exists() and not parent.is_dir() for parent in path.parents):
             issues.append("an output parent path is not a directory")
-        previews.append(OutputPreview(episode=episode, title=job.title, path=path, tags=job.tags, issues=tuple(issues)))
+        previews.append(OutputPreview(episode=episode, title=job.title, path=path, tags=job.tags, global_xml=bool(job.global_tags_xml), issues=tuple(issues)))
     return tuple(previews)
 
 

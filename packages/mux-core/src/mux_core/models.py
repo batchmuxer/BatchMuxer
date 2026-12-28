@@ -11,6 +11,10 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 
+from .tag_xml import parse_tags
+from .track_options import validate_options
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
@@ -204,6 +208,7 @@ class TrackChoice(Contract):
     original: bool | None = None
     enabled: bool | None = None
     delay_ms: int | None = Field(default=None, ge=-3_600_000, le=3_600_000)
+    mux_options: dict[str, str] = Field(default_factory=dict)
 
     _absolute_path = field_validator("source_path")(absolute_path)
 
@@ -213,10 +218,15 @@ class TrackChoice(Contract):
         for name in ADVANCED_TRACK_FIELDS:
             if fields.get(name) is None:
                 fields.pop(name, None)
+        if not self.mux_options:
+            fields.pop("mux_options", None)
         return fields
 
     @model_validator(mode="after")
     def validate_action(self) -> TrackChoice:
+        validate_options(self.kind, self.mux_options)
+        if self.action == TrackAction.ENCODE and "keep_track_tags" in self.mux_options:
+            raise ValueError("copying source track tags requires stream copy")
         if self.kind in (StreamKind.DATA, StreamKind.UNKNOWN):
             raise ValueError("unsupported selected stream kind")
         if self.action == TrackAction.ENCODE:
@@ -287,6 +297,7 @@ class OutputJob(Contract):
     attachments: tuple[ExternalAttachment, ...] = ()
     extract: bool = False
     selection_notes: tuple[str, ...] = ()
+    global_tags_xml: str | None = None
 
     @model_serializer(mode="wrap")
     def serialize_job(self, handler):
@@ -295,12 +306,16 @@ class OutputJob(Contract):
             fields.pop("extract", None)
         if not self.selection_notes:
             fields.pop("selection_notes", None)
+        if self.global_tags_xml is None:
+            fields.pop("global_tags_xml", None)
         return fields
 
     _absolute_path = field_validator("output_path")(absolute_path)
 
     @property
     def required_schema_version(self) -> int:
+        if self.global_tags_xml or any(track.mux_options for track in self.tracks):
+            return 4
         if (self.extract or self.selection_notes or not any(track.kind == StreamKind.VIDEO for track in self.tracks)
                 or any(getattr(track, flag) is not None for track in self.tracks for flag in TRACK_FLAGS)):
             return 3
@@ -310,11 +325,13 @@ class OutputJob(Contract):
 
     @model_validator(mode="after")
     def validate_job(self) -> OutputJob:
+        if self.global_tags_xml is not None:
+            parse_tags(self.global_tags_xml)
         if self.extract:
             if len(self.tracks) != 1 or self.tracks[0].kind not in (StreamKind.AUDIO, StreamKind.SUBTITLE):
                 raise ValueError("standalone extraction requires exactly one audio or subtitle track")
             track = self.tracks[0]
-            if self.title is not None or self.tags or self.attachments or any(
+            if self.title is not None or self.tags or self.attachments or self.global_tags_xml or track.mux_options or any(
                 getattr(track, field) is not None for field in
                 ("language", "title", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS)
             ):
@@ -334,7 +351,7 @@ class OutputJob(Contract):
 
 
 class MuxPlan(Contract):
-    schema_version: Literal[1, 2, 3] = 1
+    schema_version: Literal[1, 2, 3, 4] = 1
     id: UUID = Field(default_factory=uuid4)
     session_id: UUID
     assets: Annotated[tuple[MediaAsset, ...], Field(min_length=1)]
@@ -360,6 +377,9 @@ class MuxPlan(Contract):
                 stream = next((s for s in asset.streams if s.index == choice.stream_index), None) if asset else None
                 if stream is None or stream.kind != choice.kind:
                     raise ValueError(f"track does not match probed source: {choice.source_path}#{choice.stream_index}")
+                if choice.mux_options:
+                    codec = choice.audio_codec if choice.action == TrackAction.ENCODE else stream.codec
+                    validate_options(choice.kind, choice.mux_options, codec=codec, check_codec=True)
                 if job.extract:
                     native = native_track_format(choice.audio_codec if choice.action == TrackAction.ENCODE else stream.codec)
                     if native is None or native[1] != job.output_path.suffix.lower():

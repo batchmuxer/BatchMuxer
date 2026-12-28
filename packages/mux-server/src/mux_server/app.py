@@ -4,12 +4,13 @@ from __future__ import annotations
 import hmac
 import os
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
@@ -26,8 +27,15 @@ from mux_core.models import Contract, ExternalAttachment, SessionKind, SourceSna
 from mux_core.output import OutputNaming, OutputPreview, materialize_plan, preview_outputs
 from mux_core.scheduler import Scheduler
 from mux_core.selection import EpisodeOverride, SeasonAmbiguityPolicy, SelectionPreview, SelectionTemplate, TrackRule, derive_template, preview_selection, resolve_choices
-from mux_core.storage import Store, StoredPlan
+from mux_core.storage import JobRecord, Store, StoredPlan
+from mux_core.track_options import OPTIONS
 from .config import RootGuard, Settings
+from .queue_events import QueueEvents
+
+
+class QueueSnapshot(Contract):
+    jobs: tuple[JobRecord, ...]
+    acquisitions: tuple[AcquisitionJob, ...]
 
 
 class Health(Contract):
@@ -179,7 +187,8 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
                     raise StoreError("BATCHMUXER_TOKEN must be at least 16 characters")
                 guard = RootGuard(settings)
                 guard.data.mkdir(parents=True, exist_ok=True, mode=0o700)
-                store = Store(guard.data / "batchmuxer.sqlite")
+                app.state.queue_events = QueueEvents()
+                store = Store(guard.data / "batchmuxer.sqlite", on_queue_change=app.state.queue_events.notify)
                 kwargs = {"executor": worker_executor} if worker_executor is not None else {}
 
                 def acquisition_paths(specification: AcquisitionSpec) -> None:
@@ -323,7 +332,8 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     @app.get("/api/config", dependencies=auth)
     def configuration():
-        return {"roots": [str(p) for p in guard().roots], "workers": settings.workers, "allow_network": settings.allow_network}
+        return {"roots": [str(p) for p in guard().roots], "workers": settings.workers, "allow_network": settings.allow_network,
+                "allow_tvmaze": settings.allow_tvmaze}
 
     @app.get("/api/tools", dependencies=auth)
     def tools():
@@ -495,6 +505,10 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         report, selected = workspace_selection(request)
         return output_rows(request, report, selected.preview)
 
+    @app.get("/api/track-options", dependencies=auth)
+    def track_options():
+        return {name: asdict(option) for name, option in OPTIONS.items()}
+
     @app.get("/api/templates", dependencies=auth)
     def templates():
         return tuple(item for item in store().templates() if visible(item.template, check_template))
@@ -515,14 +529,14 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     @app.get("/api/metadata/search", dependencies=auth)
     def metadata_search(q: str, allow_network: bool = False):
-        if not settings.allow_network or not allow_network:
-            raise StoreError("TVmaze network access disabled or not explicitly authorized")
+        if not settings.allow_tvmaze or not allow_network:
+            raise StoreError("TVmaze is disabled or the request lacks lookup consent")
         return search_tvmaze(q, allow_network=True)
 
     @app.post("/api/metadata/resolve", dependencies=auth)
     def metadata_resolve(request: MetadataRequest):
-        if not settings.allow_network or not request.allow_network:
-            raise StoreError("TVmaze network access disabled or not explicitly authorized")
+        if not settings.allow_tvmaze or not request.allow_network:
+            raise StoreError("TVmaze is disabled or the request lacks lookup consent")
         report = check_inspection(store().get_inspection(request.session_id))
         return tvmaze_metadata(request.show_id, tuple(g.episode for g in report.matches.groups if g.episode), allow_network=True)
 
@@ -566,6 +580,14 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     @app.get("/api/jobs", dependencies=auth)
     def jobs():
         return tuple(j for j in store().jobs() if visible(j.output_path, guard().path))
+
+    @app.get("/api/queue/events", dependencies=auth)
+    async def queue_events():
+        def snapshot() -> str:
+            return QueueSnapshot(jobs=jobs(), acquisitions=acquisition_jobs()).model_dump_json()
+
+        return StreamingResponse(app.state.queue_events.stream(snapshot), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.get("/api/jobs/{identifier}", dependencies=auth)
     def job(identifier: UUID):

@@ -10,6 +10,7 @@ from pydantic import Field, field_validator, model_serializer, model_validator
 from .discovery import ScanWarning
 from .errors import MatchingError, SelectionError
 from .matching import EpisodeKey, MatchIssue, MatchedGroup, MatchResult, blocking_issues, source_family, video_bearing
+from .track_options import validate_options
 from .models import (ADVANCED_TRACK_FIELDS, TRACK_FLAGS, AudioCodec, AudioSettings, Contract, SessionKind,
                      Stream, StreamKind, TrackAction, TrackChoice, absolute_path)
 
@@ -75,6 +76,7 @@ class TrackRule(Contract):
     original: bool | None = None
     enabled: bool | None = None
     delay_ms: int | None = Field(default=None, ge=-3_600_000, le=3_600_000)
+    mux_options: dict[str, str] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
     def serialize_rule(self, handler):
@@ -82,10 +84,13 @@ class TrackRule(Contract):
         for name in ADVANCED_TRACK_FIELDS:
             if fields.get(name) is None:
                 fields.pop(name, None)
+        if not self.mux_options:
+            fields.pop("mux_options", None)
         return fields
 
     @model_validator(mode="after")
     def validate_action(self) -> TrackRule:
+        validate_options(self.selector.kind, self.mux_options)
         if self.action == TrackAction.ENCODE:
             if self.selector.kind != StreamKind.AUDIO or self.audio_codec is None:
                 raise ValueError("only audio may be encoded, with an explicit audio codec")
@@ -102,7 +107,7 @@ class TrackRule(Contract):
         return TrackChoice(source_path=path, stream_index=stream.index, kind=stream.kind,
                            action=self.action, audio_codec=self.audio_codec, language=self.language,
                            title=self.title, default=self.default, forced=self.forced, audio_settings=self.audio_settings,
-                           commentary=self.commentary, delay_ms=self.delay_ms,
+                           commentary=self.commentary, delay_ms=self.delay_ms, mux_options=self.mux_options,
                            **{field: getattr(self, field) for field in TRACK_FLAGS})
 
 
@@ -112,6 +117,8 @@ class ReferenceTrack(Contract):
 
 
 def _template_schema(rules: tuple[TrackRule, ...], reference_tracks: tuple[ReferenceTrack, ...]) -> int:
+    if any(rule.mux_options for rule in rules):
+        return 4
     if (reference_tracks or not any(rule.selector.kind == StreamKind.VIDEO for rule in rules)
             or any(rule.selector.source_name is not None or rule.selector.source_parent is not None for rule in rules)
             or any(getattr(rule, flag) is not None for rule in rules for flag in TRACK_FLAGS)):
@@ -122,7 +129,7 @@ def _template_schema(rules: tuple[TrackRule, ...], reference_tracks: tuple[Refer
 
 
 class SelectionTemplate(Contract):
-    schema_version: Literal[1, 2, 3] = 1
+    schema_version: Literal[1, 2, 3, 4] = 1
     name: str = Field(min_length=1, max_length=250)
     kind: SessionKind
     reference_episode: EpisodeKey | None = None
@@ -312,7 +319,7 @@ def derive_template(matches: MatchResult, *, name: str, reference: EpisodeKey | 
         rules.append(TrackRule(id=rule_id, selector=selector, action=choice.action,
                                audio_codec=choice.audio_codec, language=choice.language, title=choice.title,
                                default=choice.default, forced=choice.forced, audio_settings=choice.audio_settings,
-                               commentary=choice.commentary, delay_ms=choice.delay_ms,
+                               commentary=choice.commentary, delay_ms=choice.delay_ms, mux_options=choice.mux_options,
                                **{field: getattr(choice, field) for field in TRACK_FLAGS}))
     if not any(r.selector.kind != StreamKind.ATTACHMENT for r in rules):
         raise SelectionError("reference selection requires video, audio or subtitles")

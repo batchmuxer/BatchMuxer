@@ -22,10 +22,11 @@ from .artifacts import write_new_json
 from .encoding import audio_command, copy_track_command
 from .errors import BatchMuxerError, ExecutionCancelled, ExecutionError
 from .models import Contract, MediaAsset, MuxPlan, OutputJob, PlanApproval, StreamKind, TrackAction, native_track_format
-from .muxing import AmbiguousTrackIdentity, MuxTrack, build_mux_command, identify, read_global_tags, translate_stream
+from .muxing import AmbiguousTrackIdentity, MuxTrack, build_mux_command, identify, global_tag_values, read_tag_tree, translate_stream, verify_global_xml
 from .planning import require_approved_plan
 from .probing import probe
 from .validation import mismatched_tag, validate_output
+from .tag_xml import parse_tags
 
 
 class Progress(Contract):
@@ -118,15 +119,17 @@ def _process(args: list[str], log: Path, *, cancel: threading.Event, deadline: f
 
 
 def _tags_xml(job: OutputJob, target: Path) -> Path | None:
-    if not job.tags:
+    if not job.tags and not job.global_tags_xml:
         return None
-    root = ET.Element("Tags")
-    tag = ET.SubElement(root, "Tag")
-    ET.SubElement(tag, "Targets")
-    for item in job.tags:
-        simple = ET.SubElement(tag, "Simple")
-        ET.SubElement(simple, "Name").text = item.name
-        ET.SubElement(simple, "String").text = item.value
+    root = parse_tags(job.global_tags_xml) if job.global_tags_xml else ET.Element("Tags")
+    if job.tags:
+        tag = ET.Element("Tag")
+        root.insert(0, tag)
+        ET.SubElement(tag, "Targets")
+        for item in job.tags:
+            simple = ET.SubElement(tag, "Simple")
+            ET.SubElement(simple, "Name").text = item.name
+            ET.SubElement(simple, "String").text = item.value
     ET.ElementTree(root).write(target, encoding="utf-8", xml_declaration=True)
     return target
 
@@ -261,7 +264,8 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
                     if any(track.path == path and track.mkv_id == mkv_id and track.choice.kind == choice.kind for track in mux_tracks):
                         raise AmbiguousTrackIdentity("multiple selected streams map to the same MKVMerge track")
                 except AmbiguousTrackIdentity:
-                    if not encoder or choice.kind == StreamKind.ATTACHMENT or choice.action != TrackAction.COPY:
+                    if (not encoder or choice.kind == StreamKind.ATTACHMENT or choice.action != TrackAction.COPY
+                            or "keep_track_tags" in choice.mux_options):
                         raise
                     path = temp / f"track-{index}.mkv"
                     args = copy_track_command(encoder, choice, path, muxer="matroska", keep_track_metadata=True)
@@ -273,7 +277,15 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
                         raise ExecutionError("isolated track differs from approved stream kind or codec")
                     info = identify(path, executable=executable, timeout=min(30, _check(cancel, deadline)))
                     mkv_id = translate_stream(isolated, isolated.streams[0].index, info)
-                mux_tracks.append(MuxTrack(path, mkv_id, choice))
+                track_tags_path = timestamps_path = None
+                if "track_tags" in choice.mux_options:
+                    track_tags_path = temp / f"track-{index}-tags.xml"
+                    doc = parse_tags(choice.mux_options["track_tags"], for_track=True)
+                    ET.ElementTree(doc).write(track_tags_path, encoding="utf-8", xml_declaration=True)
+                if "timestamps" in choice.mux_options:
+                    timestamps_path = temp / f"track-{index}-timestamps.txt"
+                    timestamps_path.write_text(choice.mux_options["timestamps"], encoding="utf-8")
+                mux_tracks.append(MuxTrack(path, mkv_id, choice, track_tags_path, timestamps_path))
             output = temp / "output.mkv"
             tags = _tags_xml(job, temp / "tags.xml")
             args = build_mux_command(executable, job, tuple(mux_tracks), output, tags)
@@ -286,12 +298,15 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
         result = probe(output, timeout=min(30, _check(cancel, deadline)))
         title_tag = any(tag.name == "TITLE" for tag in job.tags)
         global_tags = None
-        if title_tag or mismatched_tag(job.tags, dict(result.format_tags)) is not None:
+        if title_tag or job.global_tags_xml or mismatched_tag(job.tags, dict(result.format_tags)) is not None:
             extractor = shutil.which("mkvextract")
             if extractor:
-                global_tags = read_global_tags(output, executable=extractor, timeout=min(30, _check(cancel, deadline)))
-            elif title_tag:
-                raise ExecutionError("mkvextract is required to verify a global TITLE tag separately from the container title")
+                actual_xml = read_tag_tree(output, executable=extractor, timeout=min(30, _check(cancel, deadline)))
+                global_tags = global_tag_values(actual_xml, job.tags)
+                if job.global_tags_xml:
+                    verify_global_xml(parse_tags(job.global_tags_xml), actual_xml)
+            elif title_tag or job.global_tags_xml:
+                raise ExecutionError("mkvextract is required to verify the approved global tags")
         verify_title = job.title is not None and (title_tag or (result.title or "") != job.title)
         verify_enabled = any(choice.enabled is not None for choice in job.tracks)
         if verify_title or verify_enabled:

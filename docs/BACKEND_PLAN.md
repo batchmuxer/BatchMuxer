@@ -67,3 +67,11 @@ Verified a real FFprobe subtitle fixture in the authenticated API, browser expor
 Reference episode titles drive the episode filename token. Series plans write an empty container title and no implicit episode tags by default. Explicit batch and episode metadata can use formatting tokens, and Review shows the resolved values. TVmaze fetches a show and its episode list, then applies only the chosen fields to selected episodes. Title and tag values are validated before materializing a review. The TVmaze runtime flow was tested offline with controlled fixtures.
 
 Progress reads machine-readable FFmpeg timing and MKVMerge percentages. The Queue distinguishes validation and publication from media processing, and shows successful, failed and cancelled totals. Two approved subtitle-only outputs were checked with FFprobe and MKVToolNix and preserved every source hash. The Ubuntu portable build used the already installed packages, media tools and frontend dependencies. It was inspected and run from a separate extracted folder with a minimal environment.
+
+## Multiplexer controls, TVmaze, and live queue
+
+The shared browser and desktop shell follows the MKVToolNix Multiplexer layout with a tool rail, source file list, track list, option groups, output tabs, and a bottom destination bar. Schema version 4 binds allowlisted track options and validated global tag XML to the approved plan. Track and global XML accept inline values. Track UIDs are assigned by the muxer, and video bitstream rewriting remains outside the copy-only workflow.
+
+The TVmaze control is available independently of direct URL acquisition. It supports a typed show ID and title search. Episode name, description, rating, and release date can be selected as reference fields or mapped to explicit tags. The episode preview and tag application expose ordering controls. A fixture-backed browser run verified the interaction without external lookups.
+
+The service emits queue snapshots over an authenticated event stream when its worker changes jobs. The browser no longer polls the two list endpoints. One real archive acquisition verified publication of a terminal state on the same stream. The exact owner-approved MKV check also verified display dimensions, copied HEVC, track XML and nested global tags with the source digest preserved.

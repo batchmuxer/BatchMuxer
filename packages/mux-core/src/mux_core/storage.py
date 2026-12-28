@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -186,7 +187,7 @@ def _acquisition(row: AcquisitionRow | None) -> AcquisitionJob:
 
 
 class Store:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, on_queue_change: Callable[[], None] | None = None):
         self.path = Path(path).expanduser().absolute()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.resolve() != self.path:
@@ -214,6 +215,24 @@ class Store:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
+
+        if on_queue_change is not None:
+            queue_models = (JobRow, AcquisitionRow)
+
+            @event.listens_for(self.sessions, "before_flush")
+            def queue_flush(session, _context, _instances):
+                if any(isinstance(row, queue_models) for row in (*session.new, *session.dirty, *session.deleted)):
+                    session.info["queue_changed"] = True
+
+            @event.listens_for(self.sessions, "do_orm_execute")
+            def queue_update(execution):
+                if execution.is_update and execution.bind_mapper is not None and execution.bind_mapper.class_ in queue_models:
+                    execution.session.info["queue_changed"] = True
+
+            @event.listens_for(self.sessions, "after_commit")
+            def queue_commit(session):
+                if session.info.pop("queue_changed", False):
+                    on_queue_change()
 
     def close(self) -> None:
         self.engine.dispose()

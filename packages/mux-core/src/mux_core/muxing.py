@@ -80,15 +80,67 @@ def identify(path: Path, *, executable: str, timeout: float = 30) -> Identificat
         raise ExecutionError(f"invalid MKVMerge identification for {path.name}: {exc}") from exc
 
 
-def read_global_tags(path: Path, *, executable: str, timeout: float) -> dict[str, str]:
-    raw = run_tool([executable, str(path), "tags", "--no-track-tags", "-"], timeout=timeout)
+def read_tag_tree(path: Path, *, executable: str, timeout: float, include_tracks: bool = False) -> ET.Element:
+    args = [executable, str(path), "tags"]
+    if not include_tracks:
+        args.append("--no-track-tags")
     try:
-        root = ET.fromstring(raw)
-        return {name: simple.findtext("String", default="") for tag in root.findall("Tag")
-                if not any(target.tag.endswith("UID") for target in tag.findall("Targets/*"))
-                for simple in tag.findall("Simple") if (name := simple.findtext("Name")) is not None}
+        return ET.fromstring(run_tool([*args, "-"], timeout=timeout))
     except ET.ParseError as exc:
         raise ExecutionError(f"invalid Matroska tag XML: {exc}") from exc
+
+
+def global_tag_values(root: ET.Element, expected: tuple = ()) -> dict[str, str]:
+    values: dict[str, str] = {}
+    wanted = {tag.name: tag.value for tag in expected}
+    for tag in root.findall("Tag"):
+        if any(target.tag.endswith("UID") and target.text != "0" for target in tag.findall("Targets/*")):
+            continue
+        for simple in tag.findall("Simple"):
+            name = simple.findtext("Name")
+            value = simple.findtext("String", default="")
+            if name is not None and (name not in values or values[name] != wanted.get(name)):
+                values[name] = value
+    return values
+
+
+def read_global_tags(path: Path, *, executable: str, timeout: float) -> dict[str, str]:
+    return global_tag_values(read_tag_tree(path, executable=executable, timeout=timeout))
+
+
+def verify_global_xml(expected: ET.Element, actual: ET.Element) -> None:
+    def contains(wanted: ET.Element, candidate: ET.Element) -> bool:
+        for key in ("Name", "String", "Binary", "TagLanguage", "TagLanguageIETF", "DefaultLanguage",
+                    "TargetType", "TargetTypeValue"):
+            value = wanted.findtext(key)
+            if value is None:
+                continue
+            found = candidate.findtext(key)
+            if key == "Binary":
+                found = "".join((found or "").split())
+            if key == "DefaultLanguage" and found is None:
+                found = "1"
+            if key == "TagLanguage" and found is None:
+                found = "und"
+            if key == "TargetTypeValue" and found is None:
+                found = "50"
+            if found != value:
+                return False
+        return all(any(contains(child, existing) for existing in candidate.findall("Simple"))
+                   for child in wanted.findall("Simple"))
+
+    for group in expected.findall("Tag"):
+        wanted_targets = group.find("Targets")
+        found = False
+        for tag in actual.findall("Tag"):
+            actual_targets = tag.find("Targets")
+            if wanted_targets is not None and not contains(wanted_targets, actual_targets if actual_targets is not None else ET.Element("Targets")):
+                continue
+            if contains(group, tag):
+                found = True
+                break
+        if not found:
+            raise ExecutionError("output global tag XML did not match the approved values")
 
 
 def _codec_matches(stream: Stream, track: IdentifiedTrack) -> bool:
@@ -156,6 +208,8 @@ class MuxTrack:
     path: Path
     mkv_id: int
     choice: TrackChoice
+    tags_path: Path | None = None
+    timestamps_path: Path | None = None
 
 
 def build_mux_command(executable: str, job: OutputJob, tracks: tuple[MuxTrack, ...], output: Path,
@@ -178,7 +232,15 @@ def build_mux_command(executable: str, job: OutputJob, tracks: tuple[MuxTrack, .
         keys = [(t.choice.kind, t.mkv_id) for t in group]
         if len(set(keys)) != len(keys):
             raise ExecutionError("multiple selected streams translated to the same MKVMerge track")
-        args += ["--no-chapters", "--no-global-tags", "--no-track-tags"]
+        codes = {track.choice.mux_options.get("fourcc") for track in group if track.choice.kind == StreamKind.VIDEO}
+        if any(codes):
+            if len(codes) != 1:
+                raise ExecutionError("FourCC must use the same setting for all selected video tracks from one input")
+            args += ["--fourcc", next(code for code in codes if code)]
+        keep_tags = [str(track.mkv_id) for track in group if track.choice.mux_options.get("keep_track_tags") == "yes"]
+        args += ["--no-chapters", "--no-global-tags", *(
+            ["--track-tags", ",".join(keep_tags)] if keep_tags else ["--no-track-tags"]
+        )]
         for kind, selection, none in (
             (StreamKind.VIDEO, "--video-tracks", "--no-video"),
             (StreamKind.AUDIO, "--audio-tracks", "--no-audio"),
@@ -197,10 +259,30 @@ def build_mux_command(executable: str, job: OutputJob, tracks: tuple[MuxTrack, .
                                   ("--default-track-flag", choice.default), ("--forced-display-flag", choice.forced),
                                   ("--commentary-flag", choice.commentary), ("--hearing-impaired-flag", choice.hearing_impaired),
                                   ("--visual-impaired-flag", choice.visual_impaired), ("--original-flag", choice.original),
-                                  ("--track-enabled-flag", choice.enabled), ("--sync", choice.delay_ms)):
+                                  ("--track-enabled-flag", choice.enabled)):
                 if value is not None:
                     rendered = ("yes" if value else "no") if isinstance(value, bool) else value
                     args += [option, f"{tid}:{rendered}"]
+            options = choice.mux_options
+            factor = options.get("sync_factor")
+            if choice.delay_ms is not None or factor is not None:
+                sync = str(choice.delay_ms or 0) + (f",{factor}" if factor else "")
+                args += ["--sync", f"{tid}:{sync}"]
+            files = {"track_tags": ("--tags", track.tags_path), "timestamps": ("--timestamps", track.timestamps_path)}
+            for name, value in options.items():
+                if name in ("sync_factor", "keep_track_tags", "fourcc"):
+                    continue
+                if name in files:
+                    switch, sidecar = files[name]
+                    if sidecar is None:
+                        raise ExecutionError(f"missing approved {name} payload")
+                    args += [switch, f"{tid}:{sidecar}"]
+                elif name in ("reduce_to_core", "remove_dialog_normalization_gain"):
+                    args += ["--" + name.replace("_", "-"), str(tid)]
+                else:
+                    if name == "aac_is_sbr":
+                        value = "1" if value == "yes" else "0"
+                    args += ["--" + name.replace("_", "-"), f"{tid}:{value}"]
         args.append(str(path))
     for attachment in job.attachments:
         args += ["--attachment-name", attachment.name, "--attachment-mime-type", attachment.mime_type]
