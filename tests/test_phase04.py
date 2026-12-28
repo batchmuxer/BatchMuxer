@@ -353,6 +353,59 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 reopened.close()
 
+    async def test_settings_file_roundtrip_reviews_without_a_saved_template(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            media = base / "media"
+            media.mkdir()
+            subtitle = media / "Demo.srt"
+            text = "1\n00:00:00,000 --> 00:00:01,500\nFixture text\n"
+            subtitle.write_text(text, encoding="utf-8")
+            token = "test-token-long-enough"
+            app = create_app(Settings(token=token, roots=(media,), data_dir=base / "state"))
+            config = {"name": "Captions", "kind": "movie", "schema_version": 1,
+                      "sources": [{"label": "Caption file", "paths": [str(subtitle)]}],
+                      "choices": [{"source_path": str(subtitle), "stream_index": 0, "kind": "subtitle"}],
+                      "destination": str(media / "output"), "naming": {"mode": "standalone"},
+                      "metadata": {"title": {"title": "Captions", "container_title": "Chosen title"}}}
+            document = {"format": "batchmuxer-settings", "settings": config}
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                             headers={"Authorization": f"Bearer {token}"}) as client:
+                    restored = await client.post("/api/workspace/import", json=document)
+                    self.assertEqual(restored.status_code, 200, restored.text)
+                    value = restored.json()
+                    revision = value["draft"]
+                    self.assertEqual(revision["settings"]["metadata"]["title"]["container_title"], "Chosen title")
+                    selection = {"inspection_id": value["inspection"]["session"]["id"], "choices": config["choices"]}
+                    response = await client.post("/api/workspace/selection", json=selection)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertTrue(response.json()["preview"]["ready"])
+                    self.assertEqual(len(response.json()["rules"]), 1)
+                    rows = await client.post("/api/workspace/output-preview", json={
+                        **selection, "output_dir": config["destination"], "naming": config["naming"]})
+                    self.assertEqual(rows.status_code, 200, rows.text)
+                    stored = await client.post(f"/api/drafts/{revision['id']}/plan", json={"revision": revision["revision"]})
+                    self.assertEqual(stored.status_code, 200, stored.text)
+                    plan = stored.json()
+                    self.assertIsNone(plan["approval"])
+                    self.assertEqual(plan["plan"]["jobs"][0]["output_path"], rows.json()[0]["path"])
+                    self.assertTrue(plan["plan"]["jobs"][0]["output_path"].endswith(".srt"))
+                    self.assertEqual((await client.get("/api/templates")).json(), [])
+                    self.assertEqual((await client.get("/api/jobs")).json(), [])
+                    self.assertFalse((media / "output").exists())
+                    self.assertEqual(subtitle.read_text(encoding="utf-8"), text)
+                    rejected = await client.post("/api/workspace/import", json={
+                        **document, "settings": {**config, "inspection_id": selection["inspection_id"]}})
+                    self.assertEqual(rejected.status_code, 422, rejected.text)
+                    rejected = await client.post("/api/workspace/import", json={
+                        **document, "settings": {**config, "destination": str(base / "outside")}})
+                    self.assertEqual(rejected.status_code, 400, rejected.text)
+                    missing = await client.post("/api/workspace/import", json={
+                        **document, "settings": {**config, "sources": [{"label": "Offline", "paths": [str(media / "pending.srt")]}]}})
+                    self.assertEqual(missing.status_code, 200, missing.text)
+                    self.assertIsNone(missing.json()["inspection"])
+
     async def test_authenticated_pipeline_and_cancellation(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d).resolve()

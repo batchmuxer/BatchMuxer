@@ -48,16 +48,14 @@ class DraftAttachment(Contract):
     _absolute_path = field_validator("path")(absolute_path)
 
 
-class DraftSettings(Contract):
+class WorkspaceSettings(Contract):
     schema_version: Literal[1] = 1
     name: str = Field(min_length=1, max_length=250)
     kind: SessionKind
     sources: tuple[SourceGroup, ...] = ()
-    inspection_id: UUID | None = None
     match_options: MatchOptions = Field(default_factory=MatchOptions)
     reference: EpisodeKey | None = None
     choices: tuple[TrackChoice, ...] = ()
-    template_id: UUID | None = None
     overrides: tuple[EpisodeOverride, ...] = ()
     season_policies: tuple[SeasonAmbiguityPolicy, ...] = ()
     metadata: MetadataBundle | None = None
@@ -72,14 +70,24 @@ class DraftSettings(Contract):
         return absolute_path(path) if path is not None else None
 
     @model_validator(mode="after")
-    def valid_draft(self) -> DraftSettings:
+    def valid_settings(self) -> WorkspaceSettings:
         if not self.name.strip():
-            raise ValueError("draft name must not be blank")
+            raise ValueError("batch name must not be blank")
         if len({group.id for group in self.sources}) != len(self.sources):
             raise ValueError("source group IDs must be unique")
         if self.kind == SessionKind.MOVIE and self.reference is not None:
-            raise ValueError("movie drafts do not have a reference episode")
+            raise ValueError("movie settings do not have a reference episode")
         return self
+
+
+class WorkspaceDocument(Contract):
+    format: Literal["batchmuxer-settings"] = "batchmuxer-settings"
+    settings: WorkspaceSettings
+
+
+class DraftSettings(WorkspaceSettings):
+    inspection_id: UUID | None = None
+    template_id: UUID | None = None
 
 
 class SessionDraft(Contract):
@@ -89,7 +97,7 @@ class SessionDraft(Contract):
     updated_at: datetime
 
 
-def draft_inventory(settings: DraftSettings) -> ScanResult:
+def draft_inventory(settings: WorkspaceSettings) -> ScanResult:
     files = {}
     warnings = []
     for group in settings.sources:

@@ -17,7 +17,7 @@ from mux_core import __version__
 from mux_core.acquisition import AcquisitionLimits, acquire_archive, acquire_local, acquire_url
 from mux_core.acquisition_jobs import AcquisitionJob, AcquisitionSpec, ArchiveJobSpec, URLJobSpec
 from mux_core.backends import discover_tools
-from mux_core.drafts import DraftAttachment, DraftSettings, SessionDraft, draft_inventory
+from mux_core.drafts import DraftAttachment, DraftSettings, SessionDraft, WorkspaceDocument, WorkspaceSettings, draft_inventory
 from mux_core.errors import BatchMuxerError, DraftConflict, StoreError
 from mux_core.inspection import Inspection, inspect_inventory, inspect_session
 from mux_core.matching import EpisodeKey, MatchOptions
@@ -25,7 +25,7 @@ from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
 from mux_core.models import Contract, ExternalAttachment, SessionKind, SourceSnapshot, TrackChoice
 from mux_core.output import OutputNaming, OutputPreview, materialize_plan, preview_outputs
 from mux_core.scheduler import Scheduler
-from mux_core.selection import EpisodeOverride, SeasonAmbiguityPolicy, SelectionTemplate, derive_template, preview_selection
+from mux_core.selection import EpisodeOverride, SeasonAmbiguityPolicy, SelectionPreview, SelectionTemplate, TrackRule, derive_template, preview_selection, resolve_choices
 from mux_core.storage import Store, StoredPlan
 from .config import RootGuard, Settings
 
@@ -102,12 +102,33 @@ class AttachmentRequest(Contract):
     description: str | None = None
 
 
-class PlanRequest(PreviewRequest):
+class OutputRequest(Contract):
     output_dir: Path
     metadata: MetadataBundle | None = None
     pattern: str | None = None
     naming: OutputNaming | None = None
     attachments: tuple[AttachmentRequest, ...] = ()
+
+
+class PlanRequest(PreviewRequest, OutputRequest):
+    pass
+
+
+class WorkspaceSelectionRequest(Contract):
+    inspection_id: UUID
+    reference: EpisodeKey | None = None
+    choices: tuple[TrackChoice, ...] = Field(min_length=1)
+    overrides: tuple[EpisodeOverride, ...] = ()
+    season_policies: tuple[SeasonAmbiguityPolicy, ...] = ()
+
+
+class WorkspaceSelection(Contract):
+    preview: SelectionPreview
+    rules: tuple[TrackRule, ...]
+
+
+class WorkspaceOutputRequest(WorkspaceSelectionRequest, OutputRequest):
+    pass
 
 
 class ApprovalRequest(Contract):
@@ -133,6 +154,11 @@ class DraftUpdate(DraftRevision):
 class DraftInspection(Contract):
     draft: SessionDraft
     inspection: Inspection
+
+
+class ImportedWorkspace(Contract):
+    draft: SessionDraft
+    inspection: Inspection | None = None
 
 
 def create_app(settings: Settings | None = None, *, worker_executor=None) -> FastAPI:
@@ -259,6 +285,31 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         selected = preview_selection(inspection.matches, template, request.overrides,
                                      inspection_warnings=inspection.warnings, season_policies=request.season_policies)
         return inspection, selected
+
+    def current_selection(report: Inspection, *, reference: EpisodeKey | None, choices: tuple[TrackChoice, ...],
+                          overrides: tuple[EpisodeOverride, ...],
+                          season_policies: tuple[SeasonAmbiguityPolicy, ...]) -> WorkspaceSelection:
+        for policy in season_policies:
+            for path in (*policy.preferred_paths, *policy.excluded_paths):
+                guard().path(path)
+        selected, rules = resolve_choices(report.matches, name=report.session.name, reference=reference, choices=choices,
+                                          overrides=overrides, inspection_warnings=report.warnings, season_policies=season_policies)
+        return WorkspaceSelection(preview=selected, rules=rules)
+
+    def workspace_selection(request: WorkspaceSelectionRequest) -> tuple[Inspection, WorkspaceSelection]:
+        report = check_inspection(store().get_inspection(request.inspection_id))
+        result = current_selection(report, reference=request.reference, choices=request.choices,
+                                   overrides=request.overrides, season_policies=request.season_policies)
+        return report, result
+
+    def output_attachments(request: OutputRequest | WorkspaceSettings) -> tuple[ExternalAttachment, ...]:
+        if request.naming and request.naming.mode == "standalone":
+            return ()
+        return tuple(attachment_snapshot(attachment) for attachment in request.attachments)
+
+    def output_rows(request: OutputRequest, report: Inspection, selected: SelectionPreview) -> tuple[OutputPreview, ...]:
+        return preview_outputs(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
+                               pattern=request.pattern, naming=request.naming, attachments=output_attachments(request))
 
     @app.get("/health", response_model=Health, tags=["system"])
     def health() -> Health:
@@ -395,22 +446,48 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def draft_plan(identifier: UUID, request: DraftRevision) -> StoredPlan:
         current = store().get_draft(identifier, request.revision)
         settings = check_draft(current.settings)
-        if not settings.inspection_id or not settings.template_id or settings.destination is None:
-            raise StoreError("inspect source groups, select tracks and choose a destination before planning")
+        if not settings.inspection_id or not (settings.choices or settings.template_id) or settings.destination is None:
+            raise StoreError("inspect source groups, select tracks and choose a destination before reviewing outputs")
         report = check_inspection(store().get_inspection(settings.inspection_id))
         inventory = draft_inventory(settings)
         if inventory.files != report.session.sources or inventory.warnings or report.session.kind != settings.kind:
             raise StoreError("draft source inventory changed; inspect sources again")
-        template = check_template(store().get_template(settings.template_id).template)
-        selected = preview_selection(report.matches, template, settings.overrides, inspection_warnings=report.warnings,
-                                     season_policies=settings.season_policies)
-        attachments = () if settings.naming and settings.naming.mode == "standalone" else tuple(
-            attachment_snapshot(attachment) for attachment in settings.attachments)
+        if settings.template_id is not None:
+            template = check_template(store().get_template(settings.template_id).template)
+            selected = preview_selection(report.matches, template, settings.overrides, inspection_warnings=report.warnings,
+                                         season_policies=settings.season_policies)
+        else:
+            selected = current_selection(report, reference=settings.reference, choices=settings.choices,
+                                         overrides=settings.overrides, season_policies=settings.season_policies).preview
         plan = materialize_plan(report, selected, output_dir=settings.destination, metadata=settings.metadata,
-                                pattern=settings.pattern, naming=settings.naming, attachments=attachments)
+                                pattern=settings.pattern, naming=settings.naming, attachments=output_attachments(settings))
         plan = plan.model_copy(update={"id": uuid5(current.id, f"{current.revision}:{plan.id}")})
         guard().plan(plan)
         return store().save_plan(plan, draft=current)
+
+    @app.post("/api/workspace/import", dependencies=auth)
+    def import_workspace(document: WorkspaceDocument) -> ImportedWorkspace:
+        imported = check_draft(DraftSettings.model_validate(document.settings.model_dump()))
+        report = None
+        if imported.sources:
+            inventory = draft_inventory(imported)
+            if inventory.files or imported.match_options.expected_episodes:
+                report = check_inspection(inspect_inventory(inventory, name=imported.name,
+                                                            kind=imported.kind, options=imported.match_options))
+                store().save_inspection(report)
+                imported = imported.model_copy(update={"inspection_id": report.session.id})
+        elif imported.choices or imported.overrides:
+            raise StoreError("settings with track selections need their source paths")
+        return ImportedWorkspace(draft=store().create_draft(imported), inspection=report)
+
+    @app.post("/api/workspace/selection", dependencies=auth)
+    def select_workspace(request: WorkspaceSelectionRequest) -> WorkspaceSelection:
+        return workspace_selection(request)[1]
+
+    @app.post("/api/workspace/output-preview", dependencies=auth)
+    def preview_workspace_output(request: WorkspaceOutputRequest) -> tuple[OutputPreview, ...]:
+        report, selected = workspace_selection(request)
+        return output_rows(request, report, selected.preview)
 
     @app.get("/api/templates", dependencies=auth)
     def templates():
@@ -450,18 +527,13 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     @app.post("/api/output-preview", dependencies=auth)
     def output_preview(request: PlanRequest) -> tuple[OutputPreview, ...]:
         report, selected = selection(request)
-        return preview_outputs(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
-                               pattern=request.pattern, naming=request.naming,
-                               attachments=() if request.naming and request.naming.mode == "standalone" else
-                               tuple(attachment_snapshot(item) for item in request.attachments))
+        return output_rows(request, report, selected)
 
     @app.post("/api/plans", dependencies=auth)
     def new_plan(request: PlanRequest):
         report, selected = selection(request)
-        attachments = () if request.naming and request.naming.mode == "standalone" else tuple(
-            attachment_snapshot(attachment) for attachment in request.attachments)
         plan = materialize_plan(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
-                                pattern=request.pattern, naming=request.naming, attachments=attachments)
+                                pattern=request.pattern, naming=request.naming, attachments=output_attachments(request))
         guard().plan(plan)
         return store().save_plan(plan)
 

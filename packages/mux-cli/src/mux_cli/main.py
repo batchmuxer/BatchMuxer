@@ -16,9 +16,10 @@ from mux_core import __version__
 from mux_core.backends import discover_tools
 from mux_core.acquisition import AcquisitionLimits, acquire_archive, acquire_local, acquire_url
 from mux_core.documents import read_document, render_document
-from mux_core.inspection import Inspection, inspect_session
+from mux_core.drafts import WorkspaceDocument, draft_inventory
+from mux_core.inspection import Inspection, inspect_inventory, inspect_session
 from mux_core.matching import EpisodeKey, MatchOptions
-from mux_core.models import ExternalAttachment, MuxPlan, PlanApproval, SessionKind, TrackChoice
+from mux_core.models import ExternalAttachment, MuxPlan, PlanApproval, SessionKind, SourceSnapshot, TrackChoice
 from mux_core.artifacts import write_new_json
 from mux_core.execution import execute_job
 from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
@@ -26,7 +27,7 @@ from mux_core.output import OutputNaming, materialize_plan
 from mux_core.planning import approve_plan, plan_digest
 from mux_core.storage import Store
 from mux_core.scheduler import Scheduler
-from mux_core.selection import EpisodeOverride, SeasonAmbiguityPolicy, SelectionPreview, SelectionTemplate, derive_template, preview_selection
+from mux_core.selection import EpisodeOverride, SeasonAmbiguityPolicy, SelectionPreview, SelectionTemplate, derive_template, preview_selection, resolve_choices
 from mux_core.discovery import scan as scan_paths
 from mux_core.errors import BatchMuxerError
 from mux_core.probing import probe as probe_file
@@ -232,6 +233,28 @@ def plan_command(
                                   mode="standalone" if standalone else "matroska", standalone_tracks=standalone_tracks)
         plan = materialize_plan(inspection, selected, output_dir=output_dir, metadata=info,
                                 pattern=pattern, naming=naming, attachments=extra)
+        typer.echo(plan.model_dump_json(indent=2))
+    except (BatchMuxerError, ValidationError, ValueError, OSError) as exc:
+        _report_error(exc)
+
+
+@app.command("review-settings")
+def review_settings(settings_file: Path) -> None:
+    """Read exported settings, inspect sources and print a reviewable output plan."""
+    try:
+        settings = WorkspaceDocument.model_validate(read_document(settings_file)).settings
+        if not settings.sources or not settings.choices or settings.destination is None:
+            raise ValueError("settings need sources, selected tracks and a destination")
+        report = inspect_inventory(draft_inventory(settings), name=settings.name, kind=settings.kind,
+                                   options=settings.match_options)
+        selected, _ = resolve_choices(report.matches, name=settings.name, reference=settings.reference,
+                                      choices=settings.choices, overrides=settings.overrides,
+                                      season_policies=settings.season_policies, inspection_warnings=report.warnings)
+        attachments = () if settings.naming and settings.naming.mode == "standalone" else tuple(
+            ExternalAttachment(source=SourceSnapshot.from_path(item.path), name=item.name,
+                               mime_type=item.mime_type, description=item.description) for item in settings.attachments)
+        plan = materialize_plan(report, selected, output_dir=settings.destination, metadata=settings.metadata,
+                                pattern=settings.pattern, naming=settings.naming, attachments=attachments)
         typer.echo(plan.model_dump_json(indent=2))
     except (BatchMuxerError, ValidationError, ValueError, OSError) as exc:
         _report_error(exc)

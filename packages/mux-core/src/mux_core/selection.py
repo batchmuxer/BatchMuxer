@@ -417,3 +417,14 @@ def preview_selection(matches: MatchResult, template: SelectionTemplate,
     return SelectionPreview(session_id=matches.session_id, selections=tuple(selections),
                             match_issues=match_issues, inspection_warnings=inspection_warnings, issues=global_issues,
                             ready=bool(selections) and not (match_issues or inspection_warnings or any(s.issues for s in selections)))
+
+
+def resolve_choices(matches: MatchResult, *, name: str, reference: EpisodeKey | None,
+                    choices: tuple[TrackChoice, ...], overrides: tuple[EpisodeOverride, ...] = (),
+                    season_policies: tuple[SeasonAmbiguityPolicy, ...] = (),
+                    inspection_warnings: tuple[ScanWarning, ...] = ()) -> tuple[SelectionPreview, tuple[TrackRule, ...]]:
+    """Resolve the current reference tracks without storing a separate template."""
+    rules = derive_template(matches, name=name, reference=reference, choices=choices)
+    selected = preview_selection(matches, rules, overrides, inspection_warnings=inspection_warnings,
+                                 season_policies=season_policies)
+    return selected, rules.rules
