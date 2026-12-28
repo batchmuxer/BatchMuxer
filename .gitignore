@@ -9,6 +9,7 @@ build/
 dist/
 node_modules/
 target/
+/apps/desktop/src-tauri/gen/
 *.sqlite*
 *.db
 .env

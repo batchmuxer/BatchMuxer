@@ -1,4 +1,6 @@
 .git
+.batchmuxer-dev
+*.bundle
 .venv
 **/node_modules
 **/dist

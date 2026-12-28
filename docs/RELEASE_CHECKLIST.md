@@ -4,17 +4,17 @@ This is a source release checkpoint, not a signed production release or self-con
 
 | Area | Status | Evidence or next action |
 |---|---|---|
-| Python engine / CLI | Verified in Linux | 124 tests, 65 subtests; all pass with optional external tools available |
+| Python engine / CLI | Verified in Linux | Latest run passed 132 tests and 65 subtests. Three mux-writing cases were deselected and had passed in an earlier approved run. |
 | Source acquisition | Verified on local fixtures | Native ZIP/HTTP and 7-Zip/Aria2 tests |
 | Real MKV production | Verified in Linux | FFmpeg audio conversion and MKVMerge assembly; FFprobe checked output |
-| Movie / multi-episode planning | Verified | Two episodes with reordered streams, subtitle override, forced flag, tagging and external attachment |
+| Movie / multi-episode planning | Verified | Synthetic fixtures cover reordered streams and attachments. The 13-episode owner-provided season verified matching and review, with two approved outputs verified separately. |
 | Approvals and safeguards | Verified | Stale/tampered plans, missing approval, output collision, immutable sources, cancellation |
 | SQLite / scheduling / API | Verified | Migrations, job claiming and locks, persistent plans and approvals, authenticated endpoints |
 | React build | Verified | TypeScript + production Vite build |
-| React interaction + real API | Verified | Three DOM tests; real published FFV1/Opus MKV plus retrieved log |
-| Actual graphical browser / responsive layout | Not verified | Chromium launch failed due to environment socket restrictions; run browser smoke test on another host |
-| Windows/Linux Tauri install package | Not built | Rust/Cargo and Linux WebKit unavailable; build on respective targets and test service startup |
-| Docker image and Compose runtime | Not built | Docker unavailable; run target build and inspect volume permissions |
+| React interaction + real API | Verified | Three DOM tests passed and the opt-in live mux test was skipped in the latest run. |
+| Graphical browser / responsive layout | Verified | Headed Chrome tested a 13-episode draft, including track filters, five explicit omissions, metadata, naming, draft restoration and approval gating at desktop and 390 px widths. |
+| Linux Tauri package | Built | Tauri produced an amd64 `.deb`. The native window and backend startup were checked in Ubuntu WSLg. Native sign-in and the Windows package remain open. |
+| Docker image and Compose runtime | Verified in Ubuntu WSL2 | Rootless Compose built the image, served the UI, authenticated requests, inspected a bind-mounted fixture and restored a draft after restart. The service ran as UID/GID 10001. |
 | TVmaze live service | Not verified | Mocked metadata adapter tests; enable only with explicit user consent |
 
 ## Reproduce
@@ -35,12 +35,12 @@ On a normal desktop host with Playwright and Chromium installed, run the optiona
 
 ## Known limits and decisions
 
-- Matching/track mapping deliberately rejects ambiguous or unsupported identities instead of guessing. Review and correct matching and preview warnings. Per-episode overrides are JSON in the MVP UI.
+- Matching and track mapping reject ambiguous or unsupported identities. The UI supports exact replacement, omission, additional tracks and resetting an episode to inheritance.
 - Eight audio encoders are implemented; the end-to-end fixtures exercise Opus. Exotic codecs, every container and actual Windows path behavior are not exhaustively tested.
 - Global tags, track metadata and attachments are supported with conservative FFprobe/MKVMerge normalization. Chapter authoring, exhaustive cover-art edge cases and bit-for-bit video payload validation are not promised. The command always copies video and validation checks structural/media metadata.
-- Source change detection is path, size and modification timestamp plus fresh probes, not a cryptographic content fingerprint. Schema changes since Phase 2 require a fresh inspection/plan/approval. Never reuse a changed plan.
+- Source change detection uses path, size, modification timestamp and fresh probes. Changes to an approved plan require fresh approval. The version 2 rollout preserves the canonical digest of compatible version 1 plans.
 - Atomic no-replacement publication requires a filesystem capable of hard links; unsupported filesystems fail rather than overwrite. There is no destructive input-cleanup mode.
 - Model and CLI approvals are integrity bindings, not signatures; the API stores trusted approvals and uses token authorization. This is a local single-operator service, not a hostile multi-tenant internet application. Filesystem permissions and trusted root configuration are still required; do not expose the service directly on the internet.
-- Native installers do not bundle a Python interpreter or media-tool binaries in this checkpoint. Desktop needs the separately installed engine and its built web assets. Container definition is intended to package them but has not been built here.
+- Desktop requires the separately installed Python engine, media tools and built web assets. The verified Docker image includes those dependencies.
 - No live TVmaze response was fetched as part of final testing. Explicit network enablement is required, and downloaded fixtures were generated for tests on a local HTTP server.
 - The exact original hour-by-hour plan was not recoverable at the start; the five-block inferred schedule is documented in IMPLEMENTATION_PLAN.md.

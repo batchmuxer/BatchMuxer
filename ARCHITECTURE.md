@@ -94,4 +94,4 @@ All boundaries above are implemented at MVP level. The checkpoints document actu
 
 Conservative matching and templates are described in `docs/PHASE_02_DESIGN.md`, media execution and output planning in `docs/PHASE_03_DESIGN.md`, and persistent approvals/scheduling in `docs/PHASE_04_DESIGN.md`. The final UI presents server data and never constructs mux commands. The desktop wrapper launches or connects to a separately installed local Python service; it is not a standalone Python-embedded bundle. A single Uvicorn process holds the scheduler lock and supports one to four concurrent jobs.
 
-Native package builds, Docker runtime, graphical browser rendering, live TVmaze and broader media/platform compatibility require follow-up verification. See `docs/RELEASE_CHECKLIST.md`.
+Ubuntu verification covers the Linux Tauri package build, rootless Docker Compose runtime, headed Chrome and selected real-media muxes. Native sign-in, the Windows installer, live TVmaze and broader media compatibility remain open. See `docs/RELEASE_CHECKLIST.md`.
