@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ class IdentifiedTrack:
 class Identification:
     tracks: tuple[IdentifiedTrack, ...]
     attachments: tuple[dict[str, Any], ...]
+    title: str | None = None
 
 
 _TYPES = {"video": StreamKind.VIDEO, "audio": StreamKind.AUDIO, "subtitles": StreamKind.SUBTITLE}
@@ -70,9 +72,23 @@ def identify(path: Path, *, executable: str, timeout: float = 30) -> Identificat
             raise ValueError("invalid MKVMerge attachment ID")
         if len({a["id"] for a in attachments}) != len(attachments):
             raise ValueError("duplicate MKVMerge attachment ID")
-        return Identification(tuple(tracks), attachments)
+        title = raw["container"].get("properties", {}).get("title")
+        if title is not None and not isinstance(title, str):
+            raise ValueError("invalid Matroska container title")
+        return Identification(tuple(tracks), attachments, title)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise ExecutionError(f"invalid MKVMerge identification for {path.name}: {exc}") from exc
+
+
+def read_global_tags(path: Path, *, executable: str, timeout: float) -> dict[str, str]:
+    raw = run_tool([executable, str(path), "tags", "--no-track-tags", "-"], timeout=timeout)
+    try:
+        root = ET.fromstring(raw)
+        return {name: simple.findtext("String", default="") for tag in root.findall("Tag")
+                if not any(target.tag.endswith("UID") for target in tag.findall("Targets/*"))
+                for simple in tag.findall("Simple") if (name := simple.findtext("Name")) is not None}
+    except ET.ParseError as exc:
+        raise ExecutionError(f"invalid Matroska tag XML: {exc}") from exc
 
 
 def _codec_matches(stream: Stream, track: IdentifiedTrack) -> bool:
@@ -102,6 +118,10 @@ def _compatible(stream: Stream, track: IdentifiedTrack) -> bool:
     return True
 
 
+class AmbiguousTrackIdentity(ExecutionError):
+    """More than one MKVMerge ID is compatible with the approved stream."""
+
+
 def translate_stream(asset: MediaAsset, stream_index: int, info: Identification) -> int:
     """Translate a selected stream by unique compatible identity, not equal indices."""
     stream = next((s for s in asset.streams if s.index == stream_index), None)
@@ -125,7 +145,8 @@ def translate_stream(asset: MediaAsset, stream_index: int, info: Identification)
                     if matching:
                         candidates = matching
     if len(candidates) != 1:
-        raise ExecutionError(f"cannot uniquely translate FFprobe stream {stream_index} in {asset.source.path.name}; "
+        error = AmbiguousTrackIdentity if len(candidates) > 1 else ExecutionError
+        raise error(f"cannot uniquely translate FFprobe stream {stream_index} in {asset.source.path.name}; "
                              f"{len(candidates)} compatible MKVMerge IDs")
     return candidates[0]
 
@@ -174,7 +195,9 @@ def build_mux_command(executable: str, job: OutputJob, tracks: tuple[MuxTrack, .
                 continue
             for option, value in (("--language", choice.language), ("--track-name", choice.title),
                                   ("--default-track-flag", choice.default), ("--forced-display-flag", choice.forced),
-                                  ("--commentary-flag", choice.commentary), ("--sync", choice.delay_ms)):
+                                  ("--commentary-flag", choice.commentary), ("--hearing-impaired-flag", choice.hearing_impaired),
+                                  ("--visual-impaired-flag", choice.visual_impaired), ("--original-flag", choice.original),
+                                  ("--track-enabled-flag", choice.enabled), ("--sync", choice.delay_ms)):
                 if value is not None:
                     rendered = ("yes" if value else "no") if isinstance(value, bool) else value
                     args += [option, f"{tid}:{rendered}"]

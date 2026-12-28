@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .errors import ExecutionError
-from .models import MediaAsset, MuxPlan, OutputJob, Stream, StreamKind, TrackAction
+from .models import MediaAsset, MuxPlan, OutputJob, Stream, StreamKind, Tag, TrackAction, native_track_format
 from .selection import _language
 
 
@@ -42,9 +42,18 @@ def _attachments_match(expected: list[tuple[str | None, str | None, int | None, 
     return True
 
 
-def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
-    if "matroska" not in (result.container or "").split(",") or result.source.size <= 0:
-        raise ExecutionError("temporary output is not a nonempty Matroska file")
+def mismatched_tag(tags: tuple[Tag, ...], actual: dict[str, str], *, from_ffprobe: bool = True) -> Tag | None:
+    aliases = {"PART_NUMBER": "TRACK", "TOTAL_PARTS": "TRACKTOTAL"} if from_ffprobe else {}
+    return next((tag for tag in tags if actual.get(tag.name, actual.get(aliases.get(tag.name, ""))) != tag.value), None)
+
+
+def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset, *,
+                    global_tags: dict[str, str] | None = None) -> None:
+    if result.source.size <= 0:
+        raise ExecutionError("temporary output is empty")
+    formats = (result.container or "").split(",")
+    if not job.extract and "matroska" not in formats:
+        raise ExecutionError("temporary output is not a Matroska file")
     streams = {(a.source.path, s.index): s for a in plan.assets for s in a.streams}
     expected = [t for t in job.tracks if t.kind != StreamKind.ATTACHMENT]
     actual = [s for s in result.streams if s.kind != StreamKind.ATTACHMENT and not s.disposition.attached_pic]
@@ -56,6 +65,11 @@ def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
             "pcm_s16le" if choice.audio_codec == "pcm" else str(choice.audio_codec))
         if out.kind != choice.kind or (codec and out.codec != codec):
             raise ExecutionError(f"output track {i} kind/codec differs from approved selection")
+        if job.extract:
+            native = native_track_format(codec)
+            demuxer_aliases = {"adts": "aac", "ipod": "mov", "mp2": "mp3", "opus": "ogg"}
+            if native is None or demuxer_aliases.get(native[0], native[0]) not in formats:
+                raise ExecutionError("output format differs from the approved standalone codec")
         if choice.kind == StreamKind.VIDEO and (src.width, src.height) != (out.width, out.height):
             raise ExecutionError("output video dimensions changed")
         if choice.kind == StreamKind.AUDIO:
@@ -75,8 +89,10 @@ def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
             raise ExecutionError(f"output track {i} default flag mismatch")
         if choice.forced is not None and choice.forced != out.disposition.forced:
             raise ExecutionError(f"output track {i} forced flag mismatch")
-        if choice.commentary is not None and choice.commentary != out.disposition.commentary:
-            raise ExecutionError(f"output track {i} commentary flag mismatch")
+        for flag in ("commentary", "hearing_impaired", "visual_impaired", "original"):
+            wanted = getattr(choice, flag)
+            if wanted is not None and wanted != getattr(out.disposition, flag):
+                raise ExecutionError(f"output track {i} {flag} flag mismatch")
     attachments = [(a.name, a.mime_type, a.source.size, True) for a in job.attachments]
     for choice in (t for t in job.tracks if t.kind == StreamKind.ATTACHMENT):
         source = streams[(choice.source_path, choice.stream_index)]
@@ -86,10 +102,9 @@ def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
         raise ExecutionError("output attachment count differs from approved selection")
     if not _attachments_match(attachments, actual_attachments):
         raise ExecutionError("output attachment metadata differs from approved selection")
-    metadata = dict(result.format_tags)
-    aliases = {"PART_NUMBER": "TRACK", "TOTAL_PARTS": "TRACKTOTAL"}
-    for item in job.tags:
-        if metadata.get(item.name, metadata.get(aliases.get(item.name, ""))) != item.value:
-            raise ExecutionError(f"output global tag {item.name} mismatch")
-    if job.title is not None and result.title != job.title:
+    mismatch = mismatched_tag(job.tags, dict(result.format_tags) if global_tags is None else global_tags,
+                              from_ffprobe=global_tags is None)
+    if mismatch is not None:
+        raise ExecutionError(f"output global tag {mismatch.name} mismatch")
+    if job.title is not None and (result.title or "") != job.title:
         raise ExecutionError("output container title mismatch")

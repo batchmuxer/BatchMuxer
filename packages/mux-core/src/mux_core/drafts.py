@@ -13,7 +13,7 @@ from .matching import EpisodeKey, MatchOptions
 from .metadata import MetadataBundle
 from .models import Contract, SessionKind, TrackChoice, absolute_path
 from .output import OutputNaming
-from .selection import EpisodeOverride
+from .selection import EpisodeOverride, SeasonAmbiguityPolicy
 
 
 class SourceGroup(Contract):
@@ -59,6 +59,7 @@ class DraftSettings(Contract):
     choices: tuple[TrackChoice, ...] = ()
     template_id: UUID | None = None
     overrides: tuple[EpisodeOverride, ...] = ()
+    season_policies: tuple[SeasonAmbiguityPolicy, ...] = ()
     metadata: MetadataBundle | None = None
     destination: Path | None = None
     pattern: str | None = None

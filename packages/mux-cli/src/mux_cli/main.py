@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
@@ -26,7 +26,7 @@ from mux_core.output import OutputNaming, materialize_plan
 from mux_core.planning import approve_plan, plan_digest
 from mux_core.storage import Store
 from mux_core.scheduler import Scheduler
-from mux_core.selection import EpisodeOverride, SelectionPreview, SelectionTemplate, derive_template, preview_selection
+from mux_core.selection import EpisodeOverride, SeasonAmbiguityPolicy, SelectionPreview, SelectionTemplate, derive_template, preview_selection
 from mux_core.discovery import scan as scan_paths
 from mux_core.errors import BatchMuxerError
 from mux_core.probing import probe as probe_file
@@ -167,13 +167,17 @@ def preview(
     report: Path,
     template: Path,
     overrides: Annotated[Path | None, typer.Option(help="JSON/YAML array of EpisodeOverride objects")] = None,
+    season_policies: Annotated[Path | None, typer.Option(help="JSON/YAML array of season ambiguity policies")] = None,
 ) -> None:
     """Resolve portable rules into concrete per-group tracks; never mux."""
     try:
         inspection = Inspection.model_validate(read_document(report))
         rules = SelectionTemplate.model_validate(read_document(template))
         edits = TypeAdapter(tuple[EpisodeOverride, ...]).validate_python(read_document(overrides)) if overrides else ()
-        result = preview_selection(inspection.matches, rules, edits, inspection_warnings=inspection.warnings)
+        policies = TypeAdapter(tuple[SeasonAmbiguityPolicy, ...]).validate_python(
+            read_document(season_policies)) if season_policies else ()
+        result = preview_selection(inspection.matches, rules, edits, inspection_warnings=inspection.warnings,
+                                   season_policies=policies)
         typer.echo(result.model_dump_json(indent=2))
         if not result.ready:
             raise typer.Exit(2)
@@ -213,14 +217,19 @@ def plan_command(
     directory_pattern: Annotated[str | None, typer.Option(help="Relative directory template")] = None,
     filename_separator: Annotated[str | None, typer.Option(help="Replace spaces in title tokens with a separator")] = None,
     attachments: Annotated[Path | None, typer.Option(help="JSON/YAML ExternalAttachment array")] = None,
+    standalone: Annotated[bool, typer.Option(help="Write one native file per selected audio or subtitle stream")] = False,
+    standalone_tracks: Annotated[Literal["both", "audio", "subtitle"], typer.Option(help="Track types for standalone output")] = "both",
 ) -> None:
     """Materialize an immutable reviewable plan without creating media."""
     try:
         inspection = Inspection.model_validate(read_document(report))
         selected = SelectionPreview.model_validate(read_document(preview_file))
         info = MetadataBundle.model_validate(read_document(metadata)) if metadata else None
-        extra = TypeAdapter(tuple[ExternalAttachment, ...]).validate_python(read_document(attachments)) if attachments else ()
-        naming = OutputNaming(directory_pattern=directory_pattern, separator=filename_separator) if directory_pattern or filename_separator else None
+        extra = TypeAdapter(tuple[ExternalAttachment, ...]).validate_python(read_document(attachments)) if attachments and not standalone else ()
+        naming = None
+        if standalone or directory_pattern or filename_separator:
+            naming = OutputNaming(directory_pattern=directory_pattern, separator=filename_separator,
+                                  mode="standalone" if standalone else "matroska", standalone_tracks=standalone_tracks)
         plan = materialize_plan(inspection, selected, output_dir=output_dir, metadata=info,
                                 pattern=pattern, naming=naming, attachments=extra)
         typer.echo(plan.model_dump_json(indent=2))

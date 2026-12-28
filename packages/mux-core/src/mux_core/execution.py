@@ -17,13 +17,13 @@ from uuid import UUID, uuid4
 from pydantic import Field
 
 from .artifacts import write_new_json
-from .encoding import audio_command
+from .encoding import audio_command, copy_track_command
 from .errors import BatchMuxerError, ExecutionCancelled, ExecutionError
-from .models import Contract, MediaAsset, MuxPlan, OutputJob, PlanApproval, StreamKind, TrackAction
-from .muxing import MuxTrack, build_mux_command, identify, translate_stream
+from .models import Contract, MediaAsset, MuxPlan, OutputJob, PlanApproval, StreamKind, TrackAction, native_track_format
+from .muxing import AmbiguousTrackIdentity, MuxTrack, build_mux_command, identify, read_global_tags, translate_stream
 from .planning import require_approved_plan
 from .probing import probe
-from .validation import validate_output
+from .validation import mismatched_tag, validate_output
 
 
 class Progress(Contract):
@@ -91,12 +91,17 @@ def _tags_xml(job: OutputJob, target: Path) -> Path | None:
 
 
 def _source_matches(approved: MediaAsset, probed: MediaAsset, version: int) -> bool:
-    if version != 1 or len(approved.streams) != len(probed.streams):
-        return approved == probed
-    # Version 1 source snapshots predate recognition of FFprobe's comment flag.
+    if len(approved.streams) != len(probed.streams):
+        return False
     streams = []
     for expected, actual in zip(approved.streams, probed.streams, strict=True):
-        disposition = actual.disposition.model_copy(update={"commentary": expected.disposition.commentary})
+        # Older approved descriptors predate FFprobe's comment and original flags.
+        legacy = {}
+        if version == 1:
+            legacy["commentary"] = expected.disposition.commentary
+        if version < 3 and "original" not in expected.disposition.model_fields_set:
+            legacy["original"] = expected.disposition.original
+        disposition = actual.disposition.model_copy(update=legacy)
         streams.append(actual.model_copy(update={"disposition": disposition}))
     return approved == probed.model_copy(update={"streams": tuple(streams)})
 
@@ -133,10 +138,10 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
     try:
         _check(cancel, deadline)
         executable = mkvmerge or shutil.which("mkvmerge")
-        if not executable:
+        if not job.extract and not executable:
             raise ExecutionError("mkvmerge not found on PATH; install MKVToolNix")
         encoder = ffmpeg or shutil.which("ffmpeg")
-        if any(t.action == TrackAction.ENCODE for t in job.tracks) and not encoder:
+        if (job.extract or any(t.action == TrackAction.ENCODE for t in job.tracks)) and not encoder:
             raise ExecutionError("ffmpeg not found on PATH")
         job.output_path.parent.mkdir(parents=True, exist_ok=True)
         require_approved_plan(plan, approval, job_id=job_id)
@@ -149,39 +154,91 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
             current = probe(path, timeout=min(30, _check(cancel, deadline)))
             if not _source_matches(assets[path], current, plan.schema_version):
                 raise ExecutionError(f"probed source differs from approved descriptors: {path.name}")
-        ids = {}
-        mux_tracks = []
-        for index, choice in enumerate(job.tracks):
-            _check(cancel, deadline)
-            path = choice.source_path
-            asset = assets[path]
-            stream_index = choice.stream_index
-            if choice.action == TrackAction.ENCODE:
-                assert encoder is not None
-                progress("encode", 10 + int(45 * index / len(job.tracks)), f"Encoding audio track {stream_index}")
-                path = temp / f"audio-{index}.mka"
-                _process(audio_command(encoder, choice, path), log, cancel=cancel, deadline=deadline)
-                asset = probe(path, timeout=min(30, _check(cancel, deadline)))
-                audio = [s for s in asset.streams if s.kind == StreamKind.AUDIO]
-                if len(audio) != 1 or len(asset.streams) != 1:
-                    raise ExecutionError("audio intermediate contains unexpected streams")
-                stream_index = audio[0].index
-            if path not in ids:
-                ids[path] = identify(path, executable=executable, timeout=min(30, _check(cancel, deadline)))
-            mkv_id = translate_stream(asset, stream_index, ids[path])
-            mux_tracks.append(MuxTrack(path, mkv_id, choice))
-        progress("mux", 60, "Assembling Matroska with MKVMerge")
-        output = temp / "output.mkv"
-        tags = _tags_xml(job, temp / "tags.xml")
-        args = build_mux_command(executable, job, tuple(mux_tracks), output, tags)
-        exit_code = _process(args, log, cancel=cancel, deadline=deadline, allowed=(0, 1))
-        if exit_code == 1:
-            warning = "MKVMerge reported warnings; temporary output passed validation"
+        if job.extract:
+            assert encoder is not None
+            choice = job.tracks[0]
+            stream = next(s for s in assets[choice.source_path].streams if s.index == choice.stream_index)
+            native = native_track_format(choice.audio_codec or stream.codec)
+            assert native is not None
+            muxer, suffix = native
+            output = temp / ("output" + suffix)
+            progress("extract", 35, f"Writing standalone {choice.kind.value} stream {choice.stream_index}")
+            args = (audio_command(encoder, choice, output, muxer=muxer) if choice.action == TrackAction.ENCODE
+                    else copy_track_command(encoder, choice, output, muxer=muxer))
+            _process(args, log, cancel=cancel, deadline=deadline)
+        else:
+            assert executable is not None
+            ids = {}
+            mux_tracks = []
+            for index, choice in enumerate(job.tracks):
+                _check(cancel, deadline)
+                path = choice.source_path
+                asset = assets[path]
+                stream_index = choice.stream_index
+                if choice.action == TrackAction.ENCODE:
+                    assert encoder is not None
+                    progress("encode", 10 + int(45 * index / len(job.tracks)), f"Encoding audio track {stream_index}")
+                    path = temp / f"audio-{index}.mka"
+                    _process(audio_command(encoder, choice, path), log, cancel=cancel, deadline=deadline)
+                    asset = probe(path, timeout=min(30, _check(cancel, deadline)))
+                    audio = [s for s in asset.streams if s.kind == StreamKind.AUDIO]
+                    if len(audio) != 1 or len(asset.streams) != 1:
+                        raise ExecutionError("audio intermediate contains unexpected streams")
+                    stream_index = audio[0].index
+                if path not in ids:
+                    ids[path] = identify(path, executable=executable, timeout=min(30, _check(cancel, deadline)))
+                try:
+                    mkv_id = translate_stream(asset, stream_index, ids[path])
+                    if any(track.path == path and track.mkv_id == mkv_id and track.choice.kind == choice.kind for track in mux_tracks):
+                        raise AmbiguousTrackIdentity("multiple selected streams map to the same MKVMerge track")
+                except AmbiguousTrackIdentity:
+                    if not encoder or choice.kind == StreamKind.ATTACHMENT or choice.action != TrackAction.COPY:
+                        raise
+                    progress("identify", 10, f"Isolating stream {stream_index} by FFprobe index")
+                    path = temp / f"track-{index}.mkv"
+                    _process(copy_track_command(encoder, choice, path, muxer="matroska", keep_track_metadata=True),
+                             log, cancel=cancel, deadline=deadline)
+                    isolated = probe(path, timeout=min(30, _check(cancel, deadline)))
+                    source = next(s for s in asset.streams if s.index == stream_index)
+                    if len(isolated.streams) != 1 or (isolated.streams[0].kind, isolated.streams[0].codec) != (source.kind, source.codec):
+                        raise ExecutionError("isolated track differs from approved stream kind or codec")
+                    info = identify(path, executable=executable, timeout=min(30, _check(cancel, deadline)))
+                    mkv_id = translate_stream(isolated, isolated.streams[0].index, info)
+                mux_tracks.append(MuxTrack(path, mkv_id, choice))
+            progress("mux", 60, "Assembling Matroska with MKVMerge")
+            output = temp / "output.mkv"
+            tags = _tags_xml(job, temp / "tags.xml")
+            args = build_mux_command(executable, job, tuple(mux_tracks), output, tags)
+            exit_code = _process(args, log, cancel=cancel, deadline=deadline, allowed=(0, 1))
+            if exit_code == 1:
+                warning = "MKVMerge reported warnings; temporary output passed validation"
         progress("validate", 85, "Validating temporary output")
         if not output.is_file() or output.is_symlink():
             raise ExecutionError("muxer did not produce a regular output file")
         result = probe(output, timeout=min(30, _check(cancel, deadline)))
-        validate_output(plan, job, result)
+        title_tag = any(tag.name == "TITLE" for tag in job.tags)
+        global_tags = None
+        if title_tag or mismatched_tag(job.tags, dict(result.format_tags)) is not None:
+            extractor = shutil.which("mkvextract")
+            if extractor:
+                global_tags = read_global_tags(output, executable=extractor, timeout=min(30, _check(cancel, deadline)))
+            elif title_tag:
+                raise ExecutionError("mkvextract is required to verify a global TITLE tag separately from the container title")
+        verify_title = job.title is not None and (title_tag or (result.title or "") != job.title)
+        verify_enabled = any(choice.enabled is not None for choice in job.tracks)
+        if verify_title or verify_enabled:
+            assert executable is not None
+            info = identify(output, executable=executable, timeout=min(30, _check(cancel, deadline)))
+            if verify_title:
+                result = result.model_copy(update={"title": info.title})
+            if verify_enabled:
+                choices = [choice for choice in job.tracks if choice.kind != StreamKind.ATTACHMENT]
+                if len(info.tracks) != len(choices) or any(
+                    choice.enabled is not None and track.properties.get("enabled_track", True) != choice.enabled
+                    for choice, track in zip(choices, info.tracks, strict=True)
+                ):
+                    raise ExecutionError("output track enabled flag mismatch")
+        validate_output(plan, job, result, global_tags=global_tags)
         size = result.source.size
         require_approved_plan(plan, approval, job_id=job_id)
         _check(cancel, deadline)

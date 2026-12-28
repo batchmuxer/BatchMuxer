@@ -84,10 +84,9 @@ class ModelTests(FixtureCase):
         with self.assertRaises(ValidationError):
             TrackChoice(source_path=self.root / "a.mkv", stream_index=0, kind="unknown")
 
-    def test_output_requires_video_and_mkv(self):
+    def test_matroska_output_accepts_audio_and_requires_mkv_suffix(self):
         t = TrackChoice(source_path=self.root / "a.mkv", stream_index=0, kind="audio")
-        with self.assertRaises(ValidationError):
-            OutputJob(output_path=self.root / "out.mkv", tracks=(t,))
+        self.assertEqual(OutputJob(output_path=self.root / "out.mkv", tracks=(t,)).tracks, (t,))
         video = TrackChoice(source_path=self.root / "a.mkv", stream_index=1, kind="video")
         with self.assertRaises(ValidationError):
             OutputJob(output_path=self.root / "out.mp4", tracks=(video,))

@@ -25,7 +25,7 @@ from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
 from mux_core.models import Contract, ExternalAttachment, SessionKind, SourceSnapshot, TrackChoice
 from mux_core.output import OutputNaming, OutputPreview, materialize_plan, preview_outputs
 from mux_core.scheduler import Scheduler
-from mux_core.selection import EpisodeOverride, SelectionTemplate, derive_template, preview_selection
+from mux_core.selection import EpisodeOverride, SeasonAmbiguityPolicy, SelectionTemplate, derive_template, preview_selection
 from mux_core.storage import Store, StoredPlan
 from .config import RootGuard, Settings
 
@@ -92,6 +92,7 @@ class PreviewRequest(Contract):
     session_id: UUID
     template_id: UUID
     overrides: tuple[EpisodeOverride, ...] = ()
+    season_policies: tuple[SeasonAmbiguityPolicy, ...] = ()
 
 
 class AttachmentRequest(Contract):
@@ -224,6 +225,9 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         for override in settings.overrides:
             for choice in (*override.additional_tracks, *(rule.replacement for rule in override.rules if rule.replacement)):
                 root_guard.path(choice.source_path)
+        for policy in settings.season_policies:
+            for path in (*policy.preferred_paths, *policy.excluded_paths):
+                root_guard.path(path)
         if settings.destination is not None:
             root_guard.path(settings.destination)
         for attachment in settings.attachments:
@@ -241,11 +245,19 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         except StoreError:
             return False
 
+    def check_template(template: SelectionTemplate) -> SelectionTemplate:
+        for entry in template.reference_tracks:
+            guard().path(entry.choice.source_path)
+        return template
+
     def selection(request: PreviewRequest):
         inspection = check_inspection(store().get_inspection(request.session_id))
-        template = store().get_template(request.template_id).template
+        template = check_template(store().get_template(request.template_id).template)
+        for policy in request.season_policies:
+            for path in (*policy.preferred_paths, *policy.excluded_paths):
+                guard().path(path)
         selected = preview_selection(inspection.matches, template, request.overrides,
-                                     inspection_warnings=inspection.warnings)
+                                     inspection_warnings=inspection.warnings, season_policies=request.season_policies)
         return inspection, selected
 
     @app.get("/health", response_model=Health, tags=["system"])
@@ -389,9 +401,11 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         inventory = draft_inventory(settings)
         if inventory.files != report.session.sources or inventory.warnings or report.session.kind != settings.kind:
             raise StoreError("draft source inventory changed; inspect sources again")
-        template = store().get_template(settings.template_id).template
-        selected = preview_selection(report.matches, template, settings.overrides, inspection_warnings=report.warnings)
-        attachments = tuple(attachment_snapshot(attachment) for attachment in settings.attachments)
+        template = check_template(store().get_template(settings.template_id).template)
+        selected = preview_selection(report.matches, template, settings.overrides, inspection_warnings=report.warnings,
+                                     season_policies=settings.season_policies)
+        attachments = () if settings.naming and settings.naming.mode == "standalone" else tuple(
+            attachment_snapshot(attachment) for attachment in settings.attachments)
         plan = materialize_plan(report, selected, output_dir=settings.destination, metadata=settings.metadata,
                                 pattern=settings.pattern, naming=settings.naming, attachments=attachments)
         plan = plan.model_copy(update={"id": uuid5(current.id, f"{current.revision}:{plan.id}")})
@@ -400,7 +414,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     @app.get("/api/templates", dependencies=auth)
     def templates():
-        return store().templates()
+        return tuple(item for item in store().templates() if visible(item.template, check_template))
 
     @app.post("/api/templates", dependencies=auth)
     def new_template(request: TemplateRequest):
@@ -410,7 +424,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
 
     @app.post("/api/templates/import", dependencies=auth)
     def import_template(template: SelectionTemplate):
-        return store().save_template(template)
+        return store().save_template(check_template(template))
 
     @app.post("/api/preview", dependencies=auth)
     def preview(request: PreviewRequest):
@@ -437,12 +451,15 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def output_preview(request: PlanRequest) -> tuple[OutputPreview, ...]:
         report, selected = selection(request)
         return preview_outputs(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
-                               pattern=request.pattern, naming=request.naming)
+                               pattern=request.pattern, naming=request.naming,
+                               attachments=() if request.naming and request.naming.mode == "standalone" else
+                               tuple(attachment_snapshot(item) for item in request.attachments))
 
     @app.post("/api/plans", dependencies=auth)
     def new_plan(request: PlanRequest):
         report, selected = selection(request)
-        attachments = tuple(attachment_snapshot(a) for a in request.attachments)
+        attachments = () if request.naming and request.naming.mode == "standalone" else tuple(
+            attachment_snapshot(attachment) for attachment in request.attachments)
         plan = materialize_plan(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
                                 pattern=request.pattern, naming=request.naming, attachments=attachments)
         guard().plan(plan)

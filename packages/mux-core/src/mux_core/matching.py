@@ -39,6 +39,11 @@ _SE_TAIL = re.compile(r"^(?:[ ._+&-]*e\d{1,4}(?!\d)|[ ]*[-–][ ]*\d{1,4}(?![A-Z
 _X_TAIL = re.compile(r"^[ ]*[-–][ ]*\d{1,4}(?![A-Za-z0-9])")
 
 
+def source_family(name: str) -> str:
+    """Keep release identifiers while making episode markers portable."""
+    return _X.sub("{episode}", _SE.sub("{episode}", name.casefold()))
+
+
 class EpisodeInference(Contract):
     episode: EpisodeKey | None = None
     reason: str | None = None
@@ -100,6 +105,11 @@ class MatchIssue(Contract):
     message: str
     source_path: Path | None = None
     episode: EpisodeKey | None = None
+
+
+def blocking_issues(issues: tuple[MatchIssue, ...]) -> tuple[MatchIssue, ...]:
+    # Old saved inspections can still carry these former requirements.
+    return tuple(issue for issue in issues if issue.code not in ("ambiguous_primary", "missing_video"))
 
 
 def video_bearing(asset: MediaAsset) -> bool:
@@ -201,10 +211,6 @@ def match_session(session: Session, assets: tuple[MediaAsset, ...] | list[MediaA
                 raise MatchingError(f"primary override is not a video-bearing asset in its group: {primary}")
         elif len(video_paths) == 1:
             primary = video_paths[0]
-        elif len(video_paths) > 1:
-            issues.append(MatchIssue(code="ambiguous_primary", episode=episode, message="multiple video sources; choose a primary explicitly"))
-        elif group_assets or key is None:
-            issues.append(MatchIssue(code="missing_video", episode=episode, message="no video-bearing source"))
         output.append(MatchedGroup(episode=episode, assets=tuple(group_assets), primary_path=primary))
     if not output and not issues:
         raise MatchingError("series session has no assigned assets or expected episodes")

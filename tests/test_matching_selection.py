@@ -16,7 +16,7 @@ from mux_core.matching import (
 from mux_core.models import MediaAsset, Session, SourceSnapshot, Stream, TrackChoice
 from mux_core.selection import (
     EpisodeOverride, RuleOverride, SelectionTemplate, TrackRule, TrackSelector,
-    GroupSelection, derive_template, preview_selection,
+    GroupSelection, SeasonAmbiguityPolicy, derive_template, preview_selection,
 )
 
 
@@ -120,28 +120,30 @@ class MatchingTests(MatchFixture):
         self.assertFalse(fixed.issues)
         self.assertEqual(len(fixed.groups[0].assets), 2)
 
-    def test_duplicate_primary_resolved_explicitly(self):
+    def test_multiple_videos_are_sources_with_optional_primary_override(self):
         a = self.asset("A.S01E01.mkv", self.video())
         b = self.asset("B.S01E01.mkv", self.video(), self.audio())
         session = self.series(a, b)
         unresolved = match_session(session, [a, b])
         self.assertIsNone(unresolved.groups[0].primary_path)
-        self.assertEqual(unresolved.issues[0].code, "ambiguous_primary")
+        self.assertFalse(unresolved.issues)
+        self.assertEqual(set(unresolved.groups[0].assets), {a, b})
         resolved = match_session(session, [a, b], MatchOptions(
             primaries=(PrimaryOverride(episode=ep(1, 1), source_path=a.source.path),)))
         self.assertEqual(resolved.groups[0].primary_path, a.source.path)
         self.assertFalse(resolved.issues)
 
-    def test_missing_episode_and_missing_video(self):
+    def test_records_missing_episode_but_accepts_subtitle_only_group(self):
         sub = self.asset("S01E01.srt", self.sub())
         matched = match_session(self.series(sub), [sub], MatchOptions(expected_episodes=(ep(1, 1), ep(1, 2))))
-        self.assertEqual({i.code for i in matched.issues}, {"missing_video", "missing_episode"})
+        self.assertEqual({i.code for i in matched.issues}, {"missing_episode"})
         self.assertEqual(len(matched.groups), 2)
 
     def test_cover_is_not_video_primary(self):
         a = self.asset("S01E01.m4a", Stream(index=0, kind="video", disposition={"attached_pic": True}), self.audio())
         result = match_session(self.series(a), [a])
-        self.assertEqual(result.issues[0].code, "missing_video")
+        self.assertFalse(result.issues)
+        self.assertIsNone(result.groups[0].primary_path)
 
     def test_unprobed_source(self):
         a = self.asset("S01E01.mkv", self.video())
@@ -235,12 +237,16 @@ class SelectionTests(MatchFixture):
         self.assertFalse(report.ready)
         self.assertEqual(report.selections[1].issues[0].code, "duplicate_track")
 
-    def test_cannot_omit_all_video(self):
+    def test_can_omit_video_but_must_keep_some_media(self):
         _, _, _, matches, template = self.series_fixture()
+        omit_video = RuleOverride(rule_id="track-01", replacement=None)
+        report = preview_selection(matches, template, [EpisodeOverride(episode=ep(1, 2), rules=(omit_video,))])
+        self.assertTrue(report.ready)
+        self.assertEqual(report.selections[1].tracks[0].kind, "audio")
         report = preview_selection(matches, template, [EpisodeOverride(episode=ep(1, 2), rules=(
-            RuleOverride(rule_id="track-01", replacement=None),))])
+            omit_video, RuleOverride(rule_id="track-02", replacement=None)))])
         self.assertFalse(report.ready)
-        self.assertEqual(report.selections[1].issues[0].code, "missing_video")
+        self.assertEqual(report.selections[1].issues[0].code, "no_tracks")
 
     def test_unresolved_expected_episode_blocks(self):
         a, b, subtitle, _, template = self.series_fixture()
@@ -262,11 +268,58 @@ class SelectionTests(MatchFixture):
             preview_selection(matches, template, [EpisodeOverride(episode=ep(1, 2), rules=(
                 RuleOverride(rule_id="unknown", replacement=None),))])
 
-    def test_reference_ambiguous_rejected(self):
+    def test_explicit_reference_stream_among_semantic_duplicates(self):
         a = self.asset("S01E01.mkv", self.video(), self.audio(1), self.audio(2))
-        matches = match_session(self.series(a), [a])
-        with self.assertRaisesRegex(SelectionError, "ambiguous"):
-            derive_template(matches, name="x", reference=ep(1, 1), choices=[self.choice(a, 0), self.choice(a, 1)])
+        b = self.asset("S01E02.mkv", self.video(), self.audio(3), self.audio(4))
+        matches = match_session(self.series(a, b), [a, b])
+        template = derive_template(matches, name="x", reference=ep(1, 1), choices=[self.choice(a, 2)])
+        report = preview_selection(matches, SelectionTemplate.model_validate_json(template.model_dump_json()))
+        self.assertEqual(report.selections[0].tracks[0].stream_index, 2)
+        self.assertEqual(report.selections[1].issues[0].code, "ambiguous_track")
+
+    def test_reference_tracks_link_to_release_across_multiple_video_sources(self):
+        sources = [
+            self.asset("Show.S04E01.720p.mkv", self.video(0), self.audio(1)),
+            self.asset("Show.S04E01.1080p.mkv", self.video(0), self.audio(1)),
+            self.asset("Show.S04E02.720p.mkv", self.video(6), self.audio(7)),
+            self.asset("Show.S04E02.1080p.mkv", self.video(1), self.audio(2)),
+        ]
+        matches = match_session(self.series(*sources), sources)
+        self.assertTrue(all(group.primary_path is None for group in matches.groups))
+        template = derive_template(matches, name="video and audio from different releases", reference=ep(4, 1),
+                                   choices=[self.choice(sources[0], 0), self.choice(sources[1], 1)])
+        report = preview_selection(matches, template)
+        self.assertTrue(report.ready)
+        self.assertEqual([(track.source_path, track.stream_index) for track in report.selections[1].tracks],
+                         [(sources[2].source.path, 6), (sources[3].source.path, 2)])
+
+    def test_season_policies_select_source_order_or_omit(self):
+        a = self.asset("Main.S04E01.mkv", self.video(), self.audio(1))
+        b = self.asset("Main.S04E02.mkv", self.video(), self.audio(4))
+        c = self.asset("Dub.S04E02.mkv", self.video(), self.audio(7))
+        d = self.asset("Main.S05E01.mkv", self.video(), self.audio(5), self.audio(6))
+        matches = match_session(self.series(a, b, c, d), [d, c, b, a])
+        template = derive_template(matches, name="audio", reference=ep(4, 1), choices=[self.choice(a, 1)])
+        for action, extra, expected in [
+            ("ask", {}, None),
+            ("prefer_source", {"source_label": "Main", "preferred_paths": (b.source.path,)}, 4),
+            ("first", {}, 7),
+            ("omit", {}, None),
+        ]:
+            with self.subTest(action=action):
+                policy = SeasonAmbiguityPolicy(season=4, action=action, **extra)
+                result = preview_selection(matches, template, season_policies=(policy,))
+                target = result.selections[1]
+                self.assertEqual([track.stream_index for track in target.tracks], [] if expected is None else [expected])
+                self.assertEqual(bool(target.notes), action != "ask")
+                self.assertEqual(bool(target.issues), expected is None)
+                self.assertEqual(result.selections[2].issues[0].code, "ambiguous_track")
+
+        explicit = EpisodeOverride(episode=ep(4, 2), rules=(RuleOverride(rule_id="track-01", replacement=self.choice(b, 4)),))
+        result = preview_selection(matches, template, [explicit],
+                                   season_policies=(SeasonAmbiguityPolicy(season=4, action="omit"),))
+        self.assertEqual(result.selections[1].tracks[0].stream_index, 4)
+        self.assertFalse(result.selections[1].notes)
 
     def test_explicit_occurrence(self):
         _, _, _, matches, template = self.series_fixture(ambiguous=True)

@@ -97,6 +97,14 @@ class Disposition(Contract):
     visual_impaired: bool = False
     commentary: bool = False
     attached_pic: bool = False
+    original: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialize_disposition(self, handler):
+        fields = handler(self)
+        if not self.original:
+            fields.pop("original", None)
+        return fields
 
 
 class Stream(Contract):
@@ -175,6 +183,10 @@ class AudioSettings(Contract):
             raise ValueError("high-pass cutoff must be below the low-pass cutoff")
 
 
+TRACK_FLAGS = ("hearing_impaired", "visual_impaired", "original", "enabled")
+ADVANCED_TRACK_FIELDS = ("audio_settings", "commentary", "delay_ms", *TRACK_FLAGS)
+
+
 class TrackChoice(Contract):
     source_path: Path
     stream_index: int = Field(ge=0)
@@ -187,6 +199,10 @@ class TrackChoice(Contract):
     forced: bool | None = None
     audio_settings: AudioSettings | None = None
     commentary: bool | None = None
+    hearing_impaired: bool | None = None
+    visual_impaired: bool | None = None
+    original: bool | None = None
+    enabled: bool | None = None
     delay_ms: int | None = Field(default=None, ge=-3_600_000, le=3_600_000)
 
     _absolute_path = field_validator("source_path")(absolute_path)
@@ -194,7 +210,7 @@ class TrackChoice(Contract):
     @model_serializer(mode="wrap")
     def serialize_choice(self, handler):
         fields = handler(self)
-        for name in ("audio_settings", "commentary", "delay_ms"):
+        for name in ADVANCED_TRACK_FIELDS:
             if fields.get(name) is None:
                 fields.pop(name, None)
         return fields
@@ -210,14 +226,42 @@ class TrackChoice(Contract):
                 self.audio_settings.validate_codec(self.audio_codec)
         elif self.audio_codec is not None or self.audio_settings is not None:
             raise ValueError("audio codec and settings apply only to encoding")
-        if self.kind == StreamKind.ATTACHMENT and (self.commentary is not None or self.delay_ms is not None):
-            raise ValueError("attachments do not support commentary or synchronization")
+        if self.kind == StreamKind.ATTACHMENT and any(getattr(self, field) is not None for field in
+                ("language", "title", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS)):
+            raise ValueError("embedded attachments do not support track property overrides")
         return self
+
+
+# Format names are FFmpeg muxers and their matching filename extensions.
+_NATIVE_FORMATS = {
+    "aac": ("adts", ".aac"), "ac3": ("ac3", ".ac3"), "alac": ("ipod", ".m4a"),
+    "ass": ("ass", ".ass"), "dts": ("dts", ".dts"), "eac3": ("eac3", ".eac3"),
+    "flac": ("flac", ".flac"), "hdmv_pgs_subtitle": ("sup", ".sup"), "mlp": ("mlp", ".mlp"),
+    "mp2": ("mp2", ".mp2"), "mp3": ("mp3", ".mp3"), "opus": ("opus", ".opus"),
+    "subrip": ("srt", ".srt"), "truehd": ("truehd", ".thd"), "vorbis": ("ogg", ".ogg"),
+    "webvtt": ("webvtt", ".vtt"),
+}
+_WAV_PCM = frozenset({"pcm", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_u8", "pcm_f32le", "pcm_f64le",
+                      "pcm_alaw", "pcm_mulaw"})
+
+
+def native_track_format(codec: str | None) -> tuple[str, str] | None:
+    if codec in _WAV_PCM:
+        return "wav", ".wav"
+    return _NATIVE_FORMATS.get(codec or "")
 
 
 class Tag(Contract):
     name: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,79}$")
     value: str = Field(max_length=16000)
+
+    @field_validator("value")
+    @classmethod
+    def xml_text(cls, value: str) -> str:
+        if any(char not in "\t\n\r" and (ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF
+                                               or ord(char) in (0xFFFE, 0xFFFF)) for char in value):
+            raise ValueError("Matroska tag values must be valid XML text")
+        return value
 
 
 class ExternalAttachment(Contract):
@@ -241,13 +285,42 @@ class OutputJob(Contract):
     title: str | None = None
     tags: tuple[Tag, ...] = ()
     attachments: tuple[ExternalAttachment, ...] = ()
+    extract: bool = False
+    selection_notes: tuple[str, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def serialize_job(self, handler):
+        fields = handler(self)
+        if not self.extract:
+            fields.pop("extract", None)
+        if not self.selection_notes:
+            fields.pop("selection_notes", None)
+        return fields
 
     _absolute_path = field_validator("output_path")(absolute_path)
 
+    @property
+    def required_schema_version(self) -> int:
+        if (self.extract or self.selection_notes or not any(track.kind == StreamKind.VIDEO for track in self.tracks)
+                or any(getattr(track, flag) is not None for track in self.tracks for flag in TRACK_FLAGS)):
+            return 3
+        if any(getattr(track, field) is not None for track in self.tracks for field in ADVANCED_TRACK_FIELDS):
+            return 2
+        return 1
+
     @model_validator(mode="after")
     def validate_job(self) -> OutputJob:
-        if self.output_path.suffix.lower() != ".mkv":
-            raise ValueError("output must be an MKV file")
+        if self.extract:
+            if len(self.tracks) != 1 or self.tracks[0].kind not in (StreamKind.AUDIO, StreamKind.SUBTITLE):
+                raise ValueError("standalone extraction requires exactly one audio or subtitle track")
+            track = self.tracks[0]
+            if self.title is not None or self.tags or self.attachments or any(
+                getattr(track, field) is not None for field in
+                ("language", "title", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS)
+            ):
+                raise ValueError("standalone files do not support Matroska metadata, attachments, flags or delay")
+        elif self.output_path.suffix.lower() != ".mkv":
+            raise ValueError("Matroska output must end in .mkv")
         ids = {(t.source_path, t.stream_index) for t in self.tracks}
         if len(ids) != len(self.tracks):
             raise ValueError("duplicate track selection")
@@ -255,13 +328,13 @@ class OutputJob(Contract):
             raise ValueError("duplicate global tag")
         if len({a.name.casefold() for a in self.attachments}) != len(self.attachments):
             raise ValueError("duplicate external attachment name")
-        if not any(t.kind == StreamKind.VIDEO for t in self.tracks):
-            raise ValueError("an output job requires a video track")
+        if not any(t.kind != StreamKind.ATTACHMENT for t in self.tracks):
+            raise ValueError("an output job requires video, audio or subtitles")
         return self
 
 
 class MuxPlan(Contract):
-    schema_version: Literal[1, 2] = 1
+    schema_version: Literal[1, 2, 3] = 1
     id: UUID = Field(default_factory=uuid4)
     session_id: UUID
     assets: Annotated[tuple[MediaAsset, ...], Field(min_length=1)]
@@ -280,13 +353,17 @@ class MuxPlan(Contract):
         if outputs.intersection(set(assets) | {a.source.path for j in self.jobs for a in j.attachments}):
             raise ValueError("output cannot replace an input")
         for job in self.jobs:
+            if self.schema_version < job.required_schema_version:
+                raise ValueError(f"output options require mux plan schema version {job.required_schema_version}")
             for choice in job.tracks:
-                if self.schema_version == 1 and (choice.audio_settings is not None or choice.commentary is not None or choice.delay_ms is not None):
-                    raise ValueError("advanced track controls require mux plan schema version 2")
                 asset = assets.get(choice.source_path)
                 stream = next((s for s in asset.streams if s.index == choice.stream_index), None) if asset else None
                 if stream is None or stream.kind != choice.kind:
                     raise ValueError(f"track does not match probed source: {choice.source_path}#{choice.stream_index}")
+                if job.extract:
+                    native = native_track_format(choice.audio_codec if choice.action == TrackAction.ENCODE else stream.codec)
+                    if native is None or native[1] != job.output_path.suffix.lower():
+                        raise ValueError("standalone output extension must match its approved audio or subtitle codec")
                 if stream.disposition.attached_pic and choice.kind == StreamKind.VIDEO:
                     raise ValueError("attached picture cannot be selected as video")
         return self

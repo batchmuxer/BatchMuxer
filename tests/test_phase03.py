@@ -16,14 +16,16 @@ from mux_core.discovery import scan
 from mux_core.encoding import audio_command
 from mux_core.errors import MetadataError, PlanSafetyError, ExecutionError
 from mux_core.execution import execute_job, _process
-from mux_core.inspection import inspect_session
+from mux_core.inspection import Inspection, inspect_session
+from mux_core.matching import EpisodeKey, match_session
+from mux_core.models import Session
 from mux_core.metadata import MetadataBundle, TitleMetadata, EpisodeMetadata, tvmaze_metadata, search_tvmaze
-from mux_core.models import AudioSettings, ExternalAttachment, MuxPlan, OutputJob, SourceSnapshot, MediaAsset, Stream, TrackChoice
+from mux_core.models import AudioSettings, ExternalAttachment, MuxPlan, OutputJob, SourceSnapshot, MediaAsset, Stream, Tag, TrackChoice
 from mux_core.muxing import Identification, IdentifiedTrack, MuxTrack, translate_stream, build_mux_command, identify
 from mux_core.output import OutputNaming, materialize_plan, preview_outputs, render_filename
 from mux_core.planning import approve_plan, plan_digest
 from mux_core.probing import probe
-from mux_core.selection import GroupSelection, SelectionPreview
+from mux_core.selection import GroupSelection, SelectionPreview, derive_template, preview_selection
 from mux_core.validation import validate_output
 
 
@@ -31,6 +33,7 @@ class NamingMetadataTests(unittest.TestCase):
     def test_portable_filename(self):
         self.assertEqual(render_filename("{series} - S{season:02d}E{episode:02d}",
                                         {"series": "Demo", "season": 1, "episode": 2}), "Demo - S01E02.mkv")
+        self.assertEqual(render_filename("{show} {{show}}", {"series": "Demo"}), "Demo {show}.mkv")
         for pattern in ("../x", "CON", "{title.__class__}", "{title!r}", "{season:999999d}", "{unknown}", "bad:filename"):
             with self.subTest(pattern=pattern), self.assertRaises(MetadataError):
                 render_filename(pattern, {"title": "Demo", "season": 1})
@@ -322,3 +325,115 @@ class RealMediaTests(Fixture):
         result = execute_job(plan,approval,plan.jobs[0].id,artifact_root=self.root/"artifacts")
         self.assertEqual(result.state,"succeeded",result.error)
         self.assertEqual([s.codec for s in probe(result.output_path).streams],["ffv1","opus"])
+
+
+class TrackOnlyOutputTests(Fixture):
+    def fixture_selection(self):
+        path = self.root / "Source.S04E01.mkv"
+        path.write_bytes(b"protected fixture bytes")
+        asset = MediaAsset(source=SourceSnapshot.from_path(path), streams=(
+            Stream(index=2, kind="audio", codec="eac3", language="eng", channels=6),
+            Stream(index=7, kind="subtitle", codec="subrip", language="eng", title="Original"),
+        ))
+        session = Session(name="Fixture", kind="series", sources=(asset.source,))
+        matches = match_session(session, [asset])
+        inspection = Inspection(session=session, matches=matches)
+        choices = tuple(TrackChoice(source_path=path, stream_index=stream.index, kind=stream.kind) for stream in asset.streams)
+        template = derive_template(matches, name="Tracks", reference=EpisodeKey.parse("S04E01"), choices=choices)
+        return asset, inspection, preview_selection(matches, template)
+
+    def test_native_names_approval_and_collision(self):
+        asset, inspection, preview = self.fixture_selection()
+        target = self.root / "downloads"
+        naming = OutputNaming(mode="standalone")
+        plan = materialize_plan(inspection, preview, naming=naming, output_dir=target)
+        self.assertEqual([job.output_path.name for job in plan.jobs],
+                         ["Fixture - S04E01 - 01 audio.eac3", "Fixture - S04E01 - 02 subtitle.srt"])
+        self.assertFalse(target.exists())
+        self.assertTrue(all(job.extract and job.title is None and not job.tags for job in plan.jobs))
+        mkv = materialize_plan(inspection, preview, output_dir=target)
+        approval = approve_plan(mkv, approved_by="test", confirm=True)
+        with self.assertRaisesRegex(PlanSafetyError, "differs"):
+            execute_job(plan, approval, plan.jobs[0].id, artifact_root=self.root / "logs")
+        self.assertFalse((self.root / "logs").exists())
+        with self.assertRaisesRegex(ValidationError, "extension must match"):
+            modified = plan.jobs[0].model_copy(update={"output_path": target / "incorrect.wav"})
+            MuxPlan(schema_version=3, session_id=plan.session_id, assets=(asset,), jobs=(modified,))
+        target.mkdir()
+        plan.jobs[0].output_path.write_bytes(b"existing")
+        rows = preview_outputs(inspection, preview, naming=naming, output_dir=target)
+        self.assertEqual(rows[0].issues, ("output already exists",))
+        with self.assertRaisesRegex(PlanSafetyError, "already exists"):
+            materialize_plan(inspection, preview, naming=naming, output_dir=target)
+        self.assertEqual(plan.jobs[0].output_path.read_bytes(), b"existing")
+
+    def test_standalone_type_filter_preserves_the_template_selection(self):
+        asset, inspection, preview = self.fixture_selection()
+        bonus = self.root / "Show.S04E01.mkv"
+        bonus.write_bytes(b"original video fixture")
+        video = MediaAsset(source=SourceSnapshot.from_path(bonus), streams=(Stream(index=8, kind="video", codec="h264"),))
+        session = Session(name=inspection.session.name, kind="series", sources=(asset.source, video.source))
+        matches = match_session(session, [asset, video])
+        inspection = Inspection(session=session, matches=matches)
+        choices = (*preview.selections[0].tracks, TrackChoice(source_path=bonus, stream_index=8, kind="video"))
+        template = derive_template(matches, name="All tracks", reference=EpisodeKey.parse("S04E01"), choices=choices)
+        resolved = preview_selection(matches, template)
+        for selected in ("audio", "subtitle"):
+            with self.subTest(selected=selected):
+                plan = materialize_plan(inspection, resolved, output_dir=self.root,
+                                        naming=OutputNaming(mode="standalone", standalone_tracks=selected))
+                self.assertEqual(len(plan.jobs), 1)
+                self.assertEqual(plan.jobs[0].tracks[0].kind, selected)
+        mkv = materialize_plan(inspection, resolved, output_dir=self.root)
+        self.assertEqual([track.kind for track in mkv.jobs[0].tracks], ["audio", "subtitle", "video"])
+
+    def test_segment_title_and_tags_override_or_remove_generated_values(self):
+        _, inspection, preview = self.fixture_selection()
+        metadata = MetadataBundle(
+            title=TitleMetadata(title="Fixture", year=2025, container_title="Season title",
+                                extra_tags=(Tag(name="SUMMARY", value="Session description"),)),
+            episodes=(EpisodeMetadata(episode=EpisodeKey.parse("S04E01"), title="An episode",
+                container_title="", remove_tags=("SERIES_TITLE", "DATE_RELEASED"),
+                extra_tags=(Tag(name="SUMMARY", value="Episode description"),)),),
+        )
+        plan = materialize_plan(inspection, preview, metadata=metadata, output_dir=self.root)
+        job = plan.jobs[0]
+        self.assertEqual(job.title, "")
+        tags = {tag.name: tag.value for tag in job.tags}
+        self.assertEqual(tags["SUMMARY"], "Episode description")
+        self.assertNotIn("DATE_RELEASED", tags)
+        self.assertNotIn("SERIES_TITLE", tags)
+
+    def test_native_execution_copies_exact_ffprobe_index_and_validates_container(self):
+        asset, inspection, preview = self.fixture_selection()
+        plan = materialize_plan(inspection, preview, naming=OutputNaming(mode="standalone"), output_dir=self.root)
+        job = plan.jobs[1]
+        with self.assertRaisesRegex(PlanSafetyError, "not been approved"):
+            execute_job(plan, None, job.id, artifact_root=self.root / "logs")
+        self.assertFalse((self.root / "logs").exists())
+        approval = approve_plan(plan, approved_by="test", confirm=True)
+        def stub_process(args, *_args, **_kwargs):
+            self.assertEqual(args[args.index("-map") + 1], "0:7")
+            self.assertEqual(args[args.index("-c") + 1], "copy")
+            self.assertEqual(args[args.index("-f") + 1], "srt")
+            Path(args[-1]).write_bytes(b"stub subtitle")
+            return 0
+
+        def stub_probe(path, **_kwargs):
+            if path == asset.source.path:
+                return asset
+            return MediaAsset(source=SourceSnapshot.from_path(path), container="srt", streams=(
+                Stream(index=0, kind="subtitle", codec="subrip"),
+            ))
+
+        with patch("mux_core.execution._process", side_effect=stub_process) as process, \
+             patch("mux_core.execution.probe", side_effect=stub_probe), \
+             patch("mux_core.execution.identify") as identify_media:
+            result = execute_job(plan, approval, job.id, artifact_root=self.root / "logs", ffmpeg="stub-ffmpeg")
+        self.assertEqual(result.state, "succeeded", result.error)
+        self.assertEqual(process.call_count, 1)
+        identify_media.assert_not_called()
+        rendered = stub_probe(job.output_path).model_copy(update={"container": "matroska"})
+        with self.assertRaisesRegex(ExecutionError, "output format differs"):
+            validate_output(plan, job, rendered)
+        self.assertEqual(asset.source.path.read_bytes(), b"protected fixture bytes")

@@ -18,7 +18,7 @@ _ENCODERS = {
 }
 
 
-def audio_command(executable: str, choice: TrackChoice, target: Path) -> list[str]:
+def audio_command(executable: str, choice: TrackChoice, target: Path, *, muxer: str = "matroska") -> list[str]:
     if choice.kind != StreamKind.AUDIO or choice.action != TrackAction.ENCODE or choice.audio_codec not in _ENCODERS:
         raise ExecutionError("audio encoder requires an approved audio encode choice")
     codec = choice.audio_codec
@@ -57,4 +57,14 @@ def audio_command(executable: str, choice: TrackChoice, target: Path) -> list[st
     return [executable, "-hide_banner", "-nostdin", "-loglevel", "error", "-n",
             "-protocol_whitelist", "file,pipe", "-i", str(choice.source_path), "-map", f"0:{choice.stream_index}",
             "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-            "-c:a", encoder, *options, "-f", "matroska", str(target)]
+            "-c:a", encoder, *options, "-f", muxer, str(target)]
+
+
+def copy_track_command(executable: str, choice: TrackChoice, target: Path, *, muxer: str,
+                       keep_track_metadata: bool = False) -> list[str]:
+    if choice.kind not in (StreamKind.VIDEO, StreamKind.AUDIO, StreamKind.SUBTITLE) or choice.action != TrackAction.COPY:
+        raise ExecutionError("stream copy requires an approved media track")
+    metadata = [] if keep_track_metadata else ["-map_metadata:s:0", "-1"]
+    return [executable, "-hide_banner", "-nostdin", "-loglevel", "error", "-n",
+            "-protocol_whitelist", "file,pipe", "-i", str(choice.source_path), "-map", f"0:{choice.stream_index}",
+            "-map_metadata", "-1", *metadata, "-map_chapters", "-1", "-c", "copy", "-f", muxer, str(target)]

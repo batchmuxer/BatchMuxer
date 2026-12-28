@@ -7,7 +7,7 @@ import re
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlencode
 
 from pydantic import Field, model_validator
@@ -17,23 +17,34 @@ from .matching import EpisodeKey
 from .models import Contract, Tag
 
 
-class TitleMetadata(Contract):
+class EditableTags(Contract):
+    container_title: str | None = Field(default=None, max_length=500)
+    extra_tags: tuple[Tag, ...] = ()
+    remove_tags: tuple[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,79}$")], ...] = ()
+
+    @model_validator(mode="after")
+    def unique_tags(self) -> EditableTags:
+        if len({t.name for t in self.extra_tags}) != len(self.extra_tags):
+            raise ValueError("duplicate extra metadata tag")
+        if len(set(self.remove_tags)) != len(self.remove_tags):
+            raise ValueError("duplicate removed metadata tag")
+        return self
+
+
+class TitleMetadata(EditableTags):
     title: str = Field(min_length=1, max_length=500)
     year: int | None = Field(default=None, ge=1800, le=9999)
     synopsis: str | None = Field(default=None, max_length=16000)
     tvmaze_id: int | None = Field(default=None, gt=0)
-    extra_tags: tuple[Tag, ...] = ()
 
     @model_validator(mode="after")
     def valid(self) -> TitleMetadata:
         if not self.title.strip():
             raise ValueError("title cannot be blank")
-        if len({t.name for t in self.extra_tags}) != len(self.extra_tags):
-            raise ValueError("duplicate extra metadata tag")
         return self
 
 
-class EpisodeMetadata(Contract):
+class EpisodeMetadata(EditableTags):
     episode: EpisodeKey
     title: str = Field(min_length=1, max_length=500)
     synopsis: str | None = Field(default=None, max_length=16000)
