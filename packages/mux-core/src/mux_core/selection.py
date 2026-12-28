@@ -5,12 +5,12 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from .discovery import ScanWarning
 from .errors import MatchingError, SelectionError
 from .matching import EpisodeKey, MatchIssue, MatchedGroup, MatchResult
-from .models import AudioCodec, Contract, SessionKind, Stream, StreamKind, TrackAction, TrackChoice
+from .models import AudioCodec, AudioSettings, Contract, SessionKind, Stream, StreamKind, TrackAction, TrackChoice
 
 
 Role = Literal["primary", "companion", "any"]
@@ -65,24 +65,40 @@ class TrackRule(Contract):
     title: str | None = None
     default: bool | None = None
     forced: bool | None = None
+    audio_settings: AudioSettings | None = None
+    commentary: bool | None = None
+    delay_ms: int | None = Field(default=None, ge=-3_600_000, le=3_600_000)
+
+    @model_serializer(mode="wrap")
+    def serialize_rule(self, handler):
+        fields = handler(self)
+        for name in ("audio_settings", "commentary", "delay_ms"):
+            if fields.get(name) is None:
+                fields.pop(name, None)
+        return fields
 
     @model_validator(mode="after")
     def validate_action(self) -> TrackRule:
         if self.action == TrackAction.ENCODE:
             if self.selector.kind != StreamKind.AUDIO or self.audio_codec is None:
                 raise ValueError("only audio may be encoded, with an explicit audio codec")
-        elif self.audio_codec is not None:
-            raise ValueError("copy rule cannot specify an audio codec")
+            if self.audio_settings is not None:
+                self.audio_settings.validate_codec(self.audio_codec)
+        elif self.audio_codec is not None or self.audio_settings is not None:
+            raise ValueError("copy rule cannot specify an audio codec or settings")
+        if self.selector.kind == StreamKind.ATTACHMENT and (self.commentary is not None or self.delay_ms is not None):
+            raise ValueError("attachments do not support commentary or synchronization")
         return self
 
     def choice(self, path: Path, stream: Stream) -> TrackChoice:
         return TrackChoice(source_path=path, stream_index=stream.index, kind=stream.kind,
                            action=self.action, audio_codec=self.audio_codec, language=self.language,
-                           title=self.title, default=self.default, forced=self.forced)
+                           title=self.title, default=self.default, forced=self.forced, audio_settings=self.audio_settings,
+                           commentary=self.commentary, delay_ms=self.delay_ms)
 
 
 class SelectionTemplate(Contract):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 1
     name: str = Field(min_length=1, max_length=250)
     kind: SessionKind
     reference_episode: EpisodeKey | None = None
@@ -98,6 +114,8 @@ class SelectionTemplate(Contract):
             raise ValueError("duplicate rule ID")
         if not any(r.selector.kind == StreamKind.VIDEO for r in self.rules):
             raise ValueError("template must contain a video selection")
+        if self.schema_version == 1 and any(r.audio_settings is not None or r.commentary is not None or r.delay_ms is not None for r in self.rules):
+            raise ValueError("advanced track controls require template schema version 2")
         return self
 
 
@@ -210,13 +228,17 @@ def derive_template(matches: MatchResult, *, name: str, reference: EpisodeKey | 
                                  kind=stream.kind, language=stream.language, title=stream.title,
                                  channels=stream.channels if stream.kind == StreamKind.AUDIO else None)
         if len(candidates(group, selector)) != 1:
-            raise SelectionError(f"reference track {position} is semantically ambiguous; author an explicit rule/occurrence")
+            title = f" ({stream.title})" if stream.title else ""
+            raise SelectionError(f"ambiguous reference track #{stream.index} {stream.kind.value}{title}; "
+                                 "select a distinct track or supply an explicit template occurrence")
         rules.append(TrackRule(id=f"track-{position:02d}", selector=selector, action=choice.action,
                                audio_codec=choice.audio_codec, language=choice.language, title=choice.title,
-                               default=choice.default, forced=choice.forced))
+                               default=choice.default, forced=choice.forced, audio_settings=choice.audio_settings,
+                               commentary=choice.commentary, delay_ms=choice.delay_ms))
     if not any(r.selector.kind == StreamKind.VIDEO for r in rules):
         raise SelectionError("reference selection requires a video track")
-    return SelectionTemplate(name=name, kind=matches.kind, reference_episode=reference, rules=tuple(rules))
+    version = 2 if any(rule.audio_settings is not None or rule.commentary is not None or rule.delay_ms is not None for rule in rules) else 1
+    return SelectionTemplate(schema_version=version, name=name, kind=matches.kind, reference_episode=reference, rules=tuple(rules))
 
 
 def preview_selection(matches: MatchResult, template: SelectionTemplate,

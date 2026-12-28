@@ -12,6 +12,7 @@ from .discovery import ScanResult, scan
 from .matching import EpisodeKey, MatchOptions
 from .metadata import MetadataBundle
 from .models import Contract, SessionKind, TrackChoice, absolute_path
+from .output import OutputNaming
 from .selection import EpisodeOverride
 
 
@@ -61,6 +62,7 @@ class DraftSettings(Contract):
     metadata: MetadataBundle | None = None
     destination: Path | None = None
     pattern: str | None = None
+    naming: OutputNaming | None = None
     attachments: tuple[DraftAttachment, ...] = ()
 
     @field_validator("destination")

@@ -22,7 +22,7 @@ from mux_core.models import ExternalAttachment, MuxPlan, PlanApproval, SessionKi
 from mux_core.artifacts import write_new_json
 from mux_core.execution import execute_job
 from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
-from mux_core.output import materialize_plan
+from mux_core.output import OutputNaming, materialize_plan
 from mux_core.planning import approve_plan, plan_digest
 from mux_core.storage import Store
 from mux_core.scheduler import Scheduler
@@ -210,6 +210,8 @@ def plan_command(
     output_dir: Annotated[Path, typer.Option()],
     metadata: Annotated[Path | None, typer.Option()] = None,
     pattern: Annotated[str | None, typer.Option()] = None,
+    directory_pattern: Annotated[str | None, typer.Option(help="Relative directory template")] = None,
+    filename_separator: Annotated[str | None, typer.Option(help="Replace spaces in title tokens with a separator")] = None,
     attachments: Annotated[Path | None, typer.Option(help="JSON/YAML ExternalAttachment array")] = None,
 ) -> None:
     """Materialize an immutable reviewable plan without creating media."""
@@ -218,8 +220,9 @@ def plan_command(
         selected = SelectionPreview.model_validate(read_document(preview_file))
         info = MetadataBundle.model_validate(read_document(metadata)) if metadata else None
         extra = TypeAdapter(tuple[ExternalAttachment, ...]).validate_python(read_document(attachments)) if attachments else ()
+        naming = OutputNaming(directory_pattern=directory_pattern, separator=filename_separator) if directory_pattern or filename_separator else None
         plan = materialize_plan(inspection, selected, output_dir=output_dir, metadata=info,
-                                pattern=pattern, attachments=extra)
+                                pattern=pattern, naming=naming, attachments=extra)
         typer.echo(plan.model_dump_json(indent=2))
     except (BatchMuxerError, ValidationError, ValueError, OSError) as exc:
         _report_error(exc)

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 
 class Contract(BaseModel):
@@ -131,6 +131,50 @@ class MediaAsset(Contract):
         return self
 
 
+class AudioSettings(Contract):
+    bitrate_kbps: int | None = Field(default=None, ge=16, le=1536)
+    quality: float | None = Field(default=None, ge=-1, le=12)
+    rate_control: Literal["cbr", "vbr", "constrained"] | None = None
+    channels: int | None = Field(default=None, ge=1, le=8)
+    sample_rate: int | None = Field(default=None, ge=8000, le=192000)
+    gain_db: float | None = Field(default=None, ge=-60, le=30)
+    highpass_hz: int | None = Field(default=None, ge=10, le=24000)
+    lowpass_hz: int | None = Field(default=None, ge=10, le=24000)
+    opus_application: Literal["audio", "voip", "lowdelay"] | None = None
+    opus_frame_ms: Literal[2.5, 5, 10, 20, 40, 60] | None = None
+
+    def validate_codec(self, codec: AudioCodec) -> None:
+        lossless = codec in (AudioCodec.FLAC, AudioCodec.PCM)
+        if self.bitrate_kbps is not None and lossless:
+            raise ValueError("bitrate applies to lossy codecs")
+        if self.bitrate_kbps is not None and self.quality is not None:
+            raise ValueError("specify bitrate or quality, not both")
+        if self.quality is not None:
+            ranges = {AudioCodec.AAC: (0.1, 5), AudioCodec.FLAC: (0, 12), AudioCodec.VORBIS: (-1, 10), AudioCodec.MP3: (0, 9)}
+            bounds = ranges.get(codec)
+            if bounds is None or not bounds[0] <= self.quality <= bounds[1]:
+                raise ValueError("quality is outside this codec's supported range")
+            if codec == AudioCodec.FLAC and self.quality % 1:
+                raise ValueError("FLAC compression level must be a whole number")
+        if self.rate_control is not None:
+            if codec not in (AudioCodec.OPUS, AudioCodec.MP3) or (codec == AudioCodec.MP3 and self.rate_control == "constrained"):
+                raise ValueError("selected rate control is unavailable for this codec")
+            if codec == AudioCodec.MP3 and ((self.rate_control == "vbr" and self.bitrate_kbps is not None)
+                                            or (self.rate_control == "cbr" and self.quality is not None)):
+                raise ValueError("MP3 VBR uses quality and CBR uses bitrate")
+        if codec != AudioCodec.OPUS and (self.opus_application is not None or self.opus_frame_ms is not None):
+            raise ValueError("Opus application and frame duration require Opus")
+        if self.channels is not None and ((codec == AudioCodec.MP3 and self.channels > 2)
+                                           or (codec in (AudioCodec.AC3, AudioCodec.EAC3) and self.channels > 6)):
+            raise ValueError("channel count exceeds this encoder's supported layout")
+        rates = {AudioCodec.OPUS: (8000, 12000, 16000, 24000, 48000),
+                 AudioCodec.AC3: (32000, 44100, 48000), AudioCodec.EAC3: (32000, 44100, 48000)}
+        if self.sample_rate is not None and codec in rates and self.sample_rate not in rates[codec]:
+            raise ValueError("sample rate is unavailable for this codec")
+        if self.highpass_hz is not None and self.lowpass_hz is not None and self.highpass_hz >= self.lowpass_hz:
+            raise ValueError("high-pass cutoff must be below the low-pass cutoff")
+
+
 class TrackChoice(Contract):
     source_path: Path
     stream_index: int = Field(ge=0)
@@ -141,8 +185,19 @@ class TrackChoice(Contract):
     title: str | None = None
     default: bool | None = None
     forced: bool | None = None
+    audio_settings: AudioSettings | None = None
+    commentary: bool | None = None
+    delay_ms: int | None = Field(default=None, ge=-3_600_000, le=3_600_000)
 
     _absolute_path = field_validator("source_path")(absolute_path)
+
+    @model_serializer(mode="wrap")
+    def serialize_choice(self, handler):
+        fields = handler(self)
+        for name in ("audio_settings", "commentary", "delay_ms"):
+            if fields.get(name) is None:
+                fields.pop(name, None)
+        return fields
 
     @model_validator(mode="after")
     def validate_action(self) -> TrackChoice:
@@ -151,8 +206,12 @@ class TrackChoice(Contract):
         if self.action == TrackAction.ENCODE:
             if self.kind != StreamKind.AUDIO or self.audio_codec is None:
                 raise ValueError("only audio may be encoded, with an explicit audio codec")
-        elif self.audio_codec is not None:
-            raise ValueError("audio_codec is only valid for encode")
+            if self.audio_settings is not None:
+                self.audio_settings.validate_codec(self.audio_codec)
+        elif self.audio_codec is not None or self.audio_settings is not None:
+            raise ValueError("audio codec and settings apply only to encoding")
+        if self.kind == StreamKind.ATTACHMENT and (self.commentary is not None or self.delay_ms is not None):
+            raise ValueError("attachments do not support commentary or synchronization")
         return self
 
 
@@ -202,7 +261,7 @@ class OutputJob(Contract):
 
 
 class MuxPlan(Contract):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 1
     id: UUID = Field(default_factory=uuid4)
     session_id: UUID
     assets: Annotated[tuple[MediaAsset, ...], Field(min_length=1)]
@@ -222,6 +281,8 @@ class MuxPlan(Contract):
             raise ValueError("output cannot replace an input")
         for job in self.jobs:
             for choice in job.tracks:
+                if self.schema_version == 1 and (choice.audio_settings is not None or choice.commentary is not None or choice.delay_ms is not None):
+                    raise ValueError("advanced track controls require mux plan schema version 2")
                 asset = assets.get(choice.source_path)
                 stream = next((s for s in asset.streams if s.index == choice.stream_index), None) if asset else None
                 if stream is None or stream.kind != choice.kind:

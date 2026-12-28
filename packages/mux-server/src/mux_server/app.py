@@ -23,7 +23,7 @@ from mux_core.inspection import Inspection, inspect_inventory, inspect_session
 from mux_core.matching import EpisodeKey, MatchOptions
 from mux_core.metadata import MetadataBundle, search_tvmaze, tvmaze_metadata
 from mux_core.models import Contract, ExternalAttachment, SessionKind, SourceSnapshot, TrackChoice
-from mux_core.output import materialize_plan
+from mux_core.output import OutputNaming, OutputPreview, materialize_plan, preview_outputs
 from mux_core.scheduler import Scheduler
 from mux_core.selection import EpisodeOverride, SelectionTemplate, derive_template, preview_selection
 from mux_core.storage import Store, StoredPlan
@@ -105,6 +105,7 @@ class PlanRequest(PreviewRequest):
     output_dir: Path
     metadata: MetadataBundle | None = None
     pattern: str | None = None
+    naming: OutputNaming | None = None
     attachments: tuple[AttachmentRequest, ...] = ()
 
 
@@ -392,7 +393,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         selected = preview_selection(report.matches, template, settings.overrides, inspection_warnings=report.warnings)
         attachments = tuple(attachment_snapshot(attachment) for attachment in settings.attachments)
         plan = materialize_plan(report, selected, output_dir=settings.destination, metadata=settings.metadata,
-                                pattern=settings.pattern, attachments=attachments)
+                                pattern=settings.pattern, naming=settings.naming, attachments=attachments)
         plan = plan.model_copy(update={"id": uuid5(current.id, f"{current.revision}:{plan.id}")})
         guard().plan(plan)
         return store().save_plan(plan, draft=current)
@@ -432,12 +433,18 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def plans():
         return tuple(p for p in store().plans() if visible(p.plan, guard().plan))
 
+    @app.post("/api/output-preview", dependencies=auth)
+    def output_preview(request: PlanRequest) -> tuple[OutputPreview, ...]:
+        report, selected = selection(request)
+        return preview_outputs(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
+                               pattern=request.pattern, naming=request.naming)
+
     @app.post("/api/plans", dependencies=auth)
     def new_plan(request: PlanRequest):
         report, selected = selection(request)
         attachments = tuple(attachment_snapshot(a) for a in request.attachments)
         plan = materialize_plan(report, selected, output_dir=guard().path(request.output_dir), metadata=request.metadata,
-                                pattern=request.pattern, attachments=attachments)
+                                pattern=request.pattern, naming=request.naming, attachments=attachments)
         guard().plan(plan)
         return store().save_plan(plan)
 

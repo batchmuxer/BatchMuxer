@@ -173,7 +173,8 @@ def build_mux_command(executable: str, job: OutputJob, tracks: tuple[MuxTrack, .
                     raise ExecutionError("embedded attachments do not support track metadata overrides")
                 continue
             for option, value in (("--language", choice.language), ("--track-name", choice.title),
-                                  ("--default-track-flag", choice.default), ("--forced-display-flag", choice.forced)):
+                                  ("--default-track-flag", choice.default), ("--forced-display-flag", choice.forced),
+                                  ("--commentary-flag", choice.commentary), ("--sync", choice.delay_ms)):
                 if value is not None:
                     rendered = ("yes" if value else "no") if isinstance(value, bool) else value
                     args += [option, f"{tid}:{rendered}"]

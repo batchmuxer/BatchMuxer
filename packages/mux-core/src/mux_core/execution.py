@@ -90,6 +90,17 @@ def _tags_xml(job: OutputJob, target: Path) -> Path | None:
     return target
 
 
+def _source_matches(approved: MediaAsset, probed: MediaAsset, version: int) -> bool:
+    if version != 1 or len(approved.streams) != len(probed.streams):
+        return approved == probed
+    # Version 1 source snapshots predate recognition of FFprobe's comment flag.
+    streams = []
+    for expected, actual in zip(approved.streams, probed.streams, strict=True):
+        disposition = actual.disposition.model_copy(update={"commentary": expected.disposition.commentary})
+        streams.append(actual.model_copy(update={"disposition": disposition}))
+    return approved == probed.model_copy(update={"streams": tuple(streams)})
+
+
 def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
                 artifact_root: str | Path, cancel: threading.Event | None = None,
                 on_progress: Callable[[Progress], None] | None = None, timeout: float = 7200,
@@ -136,7 +147,7 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
         for path in used:
             progress("identify", 5, f"Inspecting {path.name}")
             current = probe(path, timeout=min(30, _check(cancel, deadline)))
-            if current != assets[path]:
+            if not _source_matches(assets[path], current, plan.schema_version):
                 raise ExecutionError(f"probed source differs from approved descriptors: {path.name}")
         ids = {}
         mux_tracks = []

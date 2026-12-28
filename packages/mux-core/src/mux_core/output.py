@@ -1,19 +1,27 @@
 """Deterministic, safe output filename rendering and plan materialization."""
 from __future__ import annotations
 
+import os
 import re
 import string
+import unicodedata
+from collections import Counter
 from pathlib import Path
+from typing import Literal
 from uuid import uuid5
+
+from pydantic import Field
 
 from .errors import MetadataError, PlanSafetyError
 from .inspection import Inspection
+from .matching import EpisodeKey
 from .metadata import MetadataBundle, TitleMetadata
-from .models import ExternalAttachment, MuxPlan, OutputJob, SessionKind, Tag, TrackChoice
+from .models import Contract, ExternalAttachment, MediaAsset, MuxPlan, OutputJob, SessionKind, Tag, TrackChoice
 from .planning import plan_digest, validate_plan_files
 from .selection import SelectionPreview
 
-_FIELDS = {"title", "series", "year", "year_suffix", "season", "episode", "episode_label", "episode_title"}
+_FIELDS = {"title", "series", "show", "year", "year_suffix", "season", "episode", "episode_label", "episode_title",
+           "resolution", "videoCodec", "audioCodec"}
 _RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 
@@ -22,24 +30,42 @@ def _clean(value: str) -> str:
     return _INVALID.sub("_", value).strip(" .")
 
 
-def render_filename(pattern: str, values: dict) -> str:
+class OutputNaming(Contract):
+    directory_pattern: str | None = Field(default=None, min_length=1, max_length=500)
+    separator: Literal[".", "_", "-", " "] | None = None
+
+
+class OutputPreview(Contract):
+    episode: EpisodeKey | None
+    title: str
+    path: Path
+    issues: tuple[str, ...] = ()
+
+
+def _render_component(pattern: str, values: dict, *, filename: bool) -> str:
     if not pattern or len(pattern) > 500 or "/" in pattern or "\\" in pattern:
-        raise MetadataError("output pattern must be a filename, not a path")
+        raise MetadataError("output template component must be a single name")
     try:
         for _, field, spec, conversion in string.Formatter().parse(pattern):
             if field is None:
                 continue
-            if field not in _FIELDS or field not in values or conversion or (spec and (field not in ("season", "episode", "year") or not re.fullmatch(r"0?[1-4]?d", spec))):
+            if field not in _FIELDS or field not in values or conversion or (spec and (
+                field not in ("season", "episode", "year") or not re.fullmatch(r"(?:d|0?[1-4]d?)", spec)
+            )):
                 raise MetadataError("unknown or unsupported output naming token")
-        filename = pattern.format_map(values)
+        component = pattern.format_map(values)
     except (ValueError, KeyError, TypeError) as exc:
         raise MetadataError("invalid output filename pattern") from exc
-    if not filename.lower().endswith(".mkv"):
-        filename += ".mkv"
-    if (_INVALID.search(filename) or filename != filename.strip(" .") or _RESERVED.match(filename)
-        or filename in (".mkv", "..mkv") or len(filename.encode("utf-8")) > 240):
-        raise MetadataError("rendered filename is unsafe, empty or too long")
-    return filename
+    if filename and not component.lower().endswith(".mkv"):
+        component += ".mkv"
+    if (not component or _INVALID.search(component) or component != component.strip(" .") or _RESERVED.match(component)
+            or (filename and component.lower() == ".mkv") or len(component.encode("utf-8")) > 240):
+        raise MetadataError("rendered output name is unsafe, empty or too long")
+    return component
+
+
+def render_filename(pattern: str, values: dict) -> str:
+    return _render_component(pattern, values, filename=True)
 
 
 def _tags(metadata: MetadataBundle, episode) -> tuple[Tag, ...]:
@@ -65,9 +91,9 @@ def _tags(metadata: MetadataBundle, episode) -> tuple[Tag, ...]:
     return tuple(Tag(name=k, value=v) for k, v in sorted(tags.items()))
 
 
-def materialize_plan(inspection: Inspection, preview: SelectionPreview, *, output_dir: str | Path,
-                     metadata: MetadataBundle | None = None, pattern: str | None = None,
-                     attachments: tuple[ExternalAttachment, ...] = ()) -> MuxPlan:
+def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, output_dir: str | Path,
+                     metadata: MetadataBundle | None, pattern: str | None, naming: OutputNaming | None,
+                     attachments: tuple[ExternalAttachment, ...]) -> tuple[tuple[MediaAsset, ...], list[tuple[EpisodeKey | None, OutputJob]]]:
     inspection = Inspection.model_validate_json(inspection.model_dump_json())
     preview = SelectionPreview.model_validate_json(preview.model_dump_json())
     if (preview.session_id != inspection.session.id or not preview.ready or inspection.matches.issues
@@ -109,21 +135,83 @@ def materialize_plan(inspection: Inspection, preview: SelectionPreview, *, outpu
             choices.append(TrackChoice.model_validate(data))
         details = next((e for e in metadata.episodes if e.episode == group.episode), None)
         title = metadata.title.title
-        values = {"title": _clean(title), "series": _clean(title), "year": metadata.title.year or "",
+        values = {"title": _clean(title), "series": _clean(title), "show": _clean(title), "year": metadata.title.year or "",
                   "year_suffix": f" ({metadata.title.year})" if metadata.title.year else ""}
         if group.episode:
             values.update(season=group.episode.season, episode=group.episode.episode,
                           episode_label=group.episode.label, episode_title=_clean(details.title) if details else group.episode.label)
+        if naming and details:
+            values["title"] = _clean(details.title)
+        video = next((choice for choice in choices if choice.kind == "video"), None)
+        audio = next((choice for choice in choices if choice.kind == "audio"), None)
+        if video:
+            stream = available[video.source_path, video.stream_index]
+            values["resolution"] = f"{stream.width}x{stream.height}" if stream.width and stream.height else ""
+            values["videoCodec"] = _clean(stream.codec or "")
+        if audio:
+            values["audioCodec"] = _clean(audio.audio_codec or available[audio.source_path, audio.stream_index].codec or "")
+        if naming and naming.separator:
+            for field in ("title", "series", "show", "episode_title"):
+                if field in values:
+                    values[field] = re.sub(r"\s+", naming.separator, values[field])
+        directory = ()
+        if naming and naming.directory_pattern:
+            parts = naming.directory_pattern.split("/")
+            if len(parts) > 16:
+                raise MetadataError("output directory template has too many components")
+            directory = tuple(_render_component(part, values, filename=False) for part in parts)
         filename = render_filename(pattern or ("{series} - {episode_label}" if group.episode else "{title}{year_suffix}"), values)
         job_title = f"{title} - {group.episode.label}" if group.episode else title
         if details:
             job_title += f" - {details.title}"
-        job = OutputJob(id=uuid5(inspection.session.id, group.label + ":" + filename),
-                        output_path=root / filename, tracks=tuple(choices), title=job_title,
+        relative = "/".join((*directory, filename))
+        job = OutputJob(id=uuid5(inspection.session.id, group.label + ":" + relative),
+                        output_path=root.joinpath(*directory, filename), tracks=tuple(choices), title=job_title,
                         tags=_tags(metadata, group.episode), attachments=attachments)
-        jobs.append(job)
-    first = MuxPlan(id=inspection.session.id, session_id=inspection.session.id, assets=assets, jobs=tuple(jobs))
-    plan = MuxPlan(id=uuid5(inspection.session.id, plan_digest(first)), session_id=first.session_id,
+        jobs.append((group.episode, job))
+    return assets, jobs
+
+
+def _output_previews(jobs: list[tuple[EpisodeKey | None, OutputJob]]) -> tuple[OutputPreview, ...]:
+    keys = [unicodedata.normalize("NFC", str(job.output_path)).casefold() for _, job in jobs]
+    collisions = {key for key, count in Counter(keys).items() if count > 1}
+    previews = []
+    for key, (episode, job) in zip(keys, jobs, strict=True):
+        path = job.output_path
+        issues = []
+        if key in collisions:
+            issues.append("another episode resolves to the same portable output path")
+        if os.path.lexists(path):
+            issues.append("output already exists")
+        if path.resolve() != path:
+            issues.append("output path contains a symlink alias")
+        if any(parent.exists() and not parent.is_dir() for parent in path.parents):
+            issues.append("an output parent path is not a directory")
+        previews.append(OutputPreview(episode=episode, title=job.title, path=path, issues=tuple(issues)))
+    return tuple(previews)
+
+
+def preview_outputs(inspection: Inspection, preview: SelectionPreview, *, output_dir: str | Path,
+                    metadata: MetadataBundle | None = None, pattern: str | None = None,
+                    naming: OutputNaming | None = None) -> tuple[OutputPreview, ...]:
+    _, jobs = _resolve_outputs(inspection, preview, output_dir=output_dir, metadata=metadata, pattern=pattern,
+                               naming=naming, attachments=())
+    return _output_previews(jobs)
+
+
+def materialize_plan(inspection: Inspection, preview: SelectionPreview, *, output_dir: str | Path,
+                     metadata: MetadataBundle | None = None, pattern: str | None = None,
+                     naming: OutputNaming | None = None, attachments: tuple[ExternalAttachment, ...] = ()) -> MuxPlan:
+    assets, resolved = _resolve_outputs(inspection, preview, output_dir=output_dir, metadata=metadata, pattern=pattern,
+                                       naming=naming, attachments=attachments)
+    for row in _output_previews(resolved):
+        if row.issues:
+            raise PlanSafetyError(f"{row.path}: {', '.join(row.issues)}")
+    jobs = tuple(job for _, job in resolved)
+    version = 2 if any(track.audio_settings is not None or track.commentary is not None or track.delay_ms is not None
+                       for job in jobs for track in job.tracks) else 1
+    first = MuxPlan(schema_version=version, id=inspection.session.id, session_id=inspection.session.id, assets=assets, jobs=jobs)
+    plan = MuxPlan(schema_version=version, id=uuid5(inspection.session.id, plan_digest(first)), session_id=first.session_id,
                    assets=first.assets, jobs=first.jobs)
     validate_plan_files(plan)
     return plan

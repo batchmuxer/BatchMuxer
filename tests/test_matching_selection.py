@@ -286,7 +286,7 @@ class SelectionTests(MatchFixture):
             path.write_text(render_document(template, format=fmt), encoding="utf-8")
             self.assertEqual(SelectionTemplate.model_validate(read_document(path)), template)
         data = template.model_dump(mode="json")
-        data["schema_version"] = 2
+        data["schema_version"] = 99
         with self.assertRaises(ValidationError):
             SelectionTemplate.model_validate(data)
 

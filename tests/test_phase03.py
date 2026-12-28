@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from pydantic import ValidationError
+
 from mux_core.artifacts import write_new_json
 from mux_core.discovery import scan
 from mux_core.encoding import audio_command
@@ -16,9 +18,9 @@ from mux_core.errors import MetadataError, PlanSafetyError, ExecutionError
 from mux_core.execution import execute_job, _process
 from mux_core.inspection import inspect_session
 from mux_core.metadata import MetadataBundle, TitleMetadata, EpisodeMetadata, tvmaze_metadata, search_tvmaze
-from mux_core.models import ExternalAttachment, MuxPlan, OutputJob, SourceSnapshot, MediaAsset, Stream, TrackChoice
+from mux_core.models import AudioSettings, ExternalAttachment, MuxPlan, OutputJob, SourceSnapshot, MediaAsset, Stream, TrackChoice
 from mux_core.muxing import Identification, IdentifiedTrack, MuxTrack, translate_stream, build_mux_command, identify
-from mux_core.output import materialize_plan, render_filename
+from mux_core.output import OutputNaming, materialize_plan, preview_outputs, render_filename
 from mux_core.planning import approve_plan, plan_digest
 from mux_core.probing import probe
 from mux_core.selection import GroupSelection, SelectionPreview
@@ -104,6 +106,35 @@ class MappingTests(Fixture):
         with self.assertRaises(ExecutionError):
             audio_command("ffmpeg",job.tracks[0],self.root/"video.mkv")
 
+    def test_advanced_audio_options_and_sync_are_bounded_to_the_plan(self):
+        asset = self.asset()
+        legacy = self.make_plan(asset, audio_action="encode", audio_codec="opus")
+        job = legacy.jobs[0]
+        video, audio = job.tracks
+        legacy_audio = audio.model_dump(mode="json")
+        self.assertTrue({"audio_settings", "commentary", "delay_ms"}.isdisjoint(legacy_audio))
+        settings = AudioSettings(bitrate_kbps=128, channels=1, sample_rate=48000,
+                                 rate_control="vbr", gain_db=-2, highpass_hz=80)
+        advanced = TrackChoice(**legacy_audio, audio_settings=settings, commentary=True, delay_ms=-125)
+        argv = audio_command("ffmpeg", advanced, self.root / "audio.mka")
+        for flag, expected in {"-map": "0:3", "-vbr": "on", "-b:a": "128k", "-ac": "1",
+                               "-ar": "48000", "-af": "highpass=f=80,volume=-2dB"}.items():
+            self.assertEqual(argv[argv.index(flag) + 1], expected)
+        self.assertIn("-vn", argv)
+
+        updated = job.model_copy(update={"tracks": (video, advanced)})
+        with self.assertRaisesRegex(ValidationError, "schema version 2"):
+            MuxPlan(session_id=legacy.session_id, assets=legacy.assets, jobs=(updated,))
+        versioned = MuxPlan(schema_version=2, session_id=legacy.session_id, assets=legacy.assets, jobs=(updated,))
+        self.assertEqual(MuxPlan.model_validate_json(versioned.model_dump_json()), versioned)
+        mux = build_mux_command("mkvmerge", updated, (MuxTrack(asset.source.path, 42, video),
+                                MuxTrack(self.root / "audio.mka", 19, advanced)), self.root / "temp.mkv")
+        self.assertEqual(mux[mux.index("--sync") + 1], "19:-125")
+        self.assertEqual(mux[mux.index("--commentary-flag") + 1], "19:yes")
+
+        with self.assertRaisesRegex(ValidationError, "sample rate"):
+            TrackChoice(**legacy_audio, audio_settings=AudioSettings(sample_rate=44100))
+
     def test_approval_required_before_artifacts(self):
         plan = self.make_plan(self.asset())
         with self.assertRaises(PlanSafetyError):
@@ -180,6 +211,36 @@ class RealMediaTests(Fixture):
         self.assertEqual(plan.jobs[0].output_path.name,"Demo_ film (2020).mkv")
         self.assertFalse(plan.jobs[0].output_path.exists())
         self.assertEqual(plan.jobs[0].tracks[0].default, asset.streams[0].disposition.default)
+
+    def test_series_output_template_and_collision_report(self):
+        source = self.synthetic().rename(self.root / "Demo.S01E02.mkv")
+        report = inspect_session([source], name="Demo", kind="series")
+        group, = report.matches.groups
+        asset, = group.assets
+        choices = tuple(TrackChoice(source_path=source, stream_index=stream.index, kind=stream.kind) for stream in asset.streams)
+        preview = SelectionPreview(session_id=report.session.id, selections=(GroupSelection(episode=group.episode, tracks=choices),), ready=True)
+        info = MetadataBundle(title=TitleMetadata(title="Breaking Bad"),
+                              episodes=(EpisodeMetadata(episode=group.episode, title="Example / Title"),))
+        output_dir = self.root / "new"
+        options = {"output_dir": output_dir, "metadata": info,
+                   "pattern": "{show} S{season:02}E{episode:02} {title} {resolution} {videoCodec} {audioCodec}.mkv",
+                   "naming": OutputNaming(directory_pattern="{show}/Season {season:02}", separator=".")}
+        row, = preview_outputs(report, preview, **options)
+        expected = output_dir / "Breaking.Bad" / "Season 01" / "Breaking.Bad S01E02 Example._.Title 64x48 ffv1 pcm_s16le.mkv"
+        self.assertEqual(row.path, expected)
+        self.assertFalse(row.issues)
+        self.assertFalse(output_dir.exists())
+        self.assertEqual(materialize_plan(report, preview, **options).jobs[0].output_path, row.path)
+
+        expected.parent.mkdir(parents=True)
+        expected.write_bytes(b"preexisting")
+        row, = preview_outputs(report, preview, **options)
+        self.assertIn("output already exists", row.issues)
+        with self.assertRaisesRegex(PlanSafetyError, "output already exists"):
+            materialize_plan(report, preview, **options)
+        self.assertEqual(expected.read_bytes(), b"preexisting")
+        with self.assertRaises(MetadataError):
+            preview_outputs(report, preview, **{**options, "naming": OutputNaming(directory_pattern="../outside")})
 
     def test_folder_with_standalone_ancillary_files_can_plan(self):
         source = self.synthetic()

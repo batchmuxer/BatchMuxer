@@ -58,8 +58,15 @@ def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
             raise ExecutionError(f"output track {i} kind/codec differs from approved selection")
         if choice.kind == StreamKind.VIDEO and (src.width, src.height) != (out.width, out.height):
             raise ExecutionError("output video dimensions changed")
-        if choice.kind == StreamKind.AUDIO and src.channels and out.channels != src.channels:
-            raise ExecutionError("output audio channel count changed")
+        if choice.kind == StreamKind.AUDIO:
+            settings = choice.audio_settings
+            channels = settings.channels if settings and settings.channels is not None else src.channels
+            if channels and out.channels != channels:
+                raise ExecutionError("output audio channel count differs from the approved selection")
+            if settings and settings.sample_rate is not None:
+                expected_rate = 48000 if choice.audio_codec == "opus" else settings.sample_rate
+                if out.sample_rate != expected_rate:
+                    raise ExecutionError("output sample rate differs from the approved selection")
         if choice.language is not None and _language(choice.language) != _language(out.language):
             raise ExecutionError(f"output track {i} language mismatch")
         if choice.title is not None and (out.title or "") != choice.title:
@@ -68,6 +75,8 @@ def validate_output(plan: MuxPlan, job: OutputJob, result: MediaAsset) -> None:
             raise ExecutionError(f"output track {i} default flag mismatch")
         if choice.forced is not None and choice.forced != out.disposition.forced:
             raise ExecutionError(f"output track {i} forced flag mismatch")
+        if choice.commentary is not None and choice.commentary != out.disposition.commentary:
+            raise ExecutionError(f"output track {i} commentary flag mismatch")
     attachments = [(a.name, a.mime_type, a.source.size, True) for a in job.attachments]
     for choice in (t for t in job.tracks if t.kind == StreamKind.ATTACHMENT):
         source = streams[(choice.source_path, choice.stream_index)]

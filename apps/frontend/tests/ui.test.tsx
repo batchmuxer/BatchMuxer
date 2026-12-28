@@ -46,6 +46,7 @@ describe('BatchMuxer app', () => {
     fireEvent.change(screen.getByLabelText(/Media paths/),{target:{value:process.env.BATCHMUXER_TEST_SOURCE}});
     fireEvent.click(screen.getByRole('button',{name:'Inspect & match'}));
     fireEvent.click(await screen.findByRole('button',{name:'Select tracks'},{timeout:15000}));
+    fireEvent.click(screen.getByRole('button',{name:'#1',exact:true}));
     fireEvent.change(screen.getByLabelText('Audio action for stream 1'),{target:{value:'opus'}});
     const clickWhenReady=async (name:string)=>{const button=await screen.findByRole('button',{name,exact:true},{timeout:15000});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false),{timeout:15000});fireEvent.click(button);};
     await clickWhenReady('Save reference template');

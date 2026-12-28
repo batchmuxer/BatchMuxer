@@ -69,7 +69,8 @@ def parse_probe_json(source: SourceSnapshot, payload: str) -> MediaAsset:
                 width=_number(raw.get("width"), integral=True, positive=True),
                 height=_number(raw.get("height"), integral=True, positive=True),
                 duration_seconds=_number(raw.get("duration")),
-                disposition=Disposition(**{key: _flag(raw_disp.get(key)) for key in Disposition.model_fields}),
+                disposition=Disposition(**{key: _flag(raw_disp.get(key, raw_disp.get("comment") if key == "commentary" else None))
+                                           for key in Disposition.model_fields}),
                 attachment_name=_string(tags.get("filename")) if stream_kind == StreamKind.ATTACHMENT or _flag(raw_disp.get("attached_pic")) else None,
                 attachment_mime=_string(tags.get("mimetype")) if stream_kind == StreamKind.ATTACHMENT or _flag(raw_disp.get("attached_pic")) else None,
                 attachment_size=_number(raw.get("extradata_size"), integral=True) if stream_kind == StreamKind.ATTACHMENT or _flag(raw_disp.get("attached_pic")) else None,
