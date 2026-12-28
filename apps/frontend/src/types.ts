@@ -25,7 +25,7 @@ export const trackFlagLabels = {
   enabled: 'Track enabled',
 };
 export type TrackFlag = keyof typeof trackFlagLabels;
-export type Choice = {source_path: string; stream_index: number; kind: StreamKind; action: 'copy'|'encode'; audio_codec: string|null; language: string|null; title: string|null; default: boolean|null; forced: boolean|null; audio_settings?: AudioSettings|null; commentary?: boolean|null; hearing_impaired?: boolean|null; visual_impaired?: boolean|null; original?: boolean|null; enabled?: boolean|null; delay_ms?: number|null; mux_options?: Record<string, string>};
+export type Choice = {source_path: string; stream_index: number; kind: StreamKind; action: 'copy'|'encode'; audio_codec: string|null; language: string|null; title: string|null; title_format?: string|null; default: boolean|null; forced: boolean|null; audio_settings?: AudioSettings|null; commentary?: boolean|null; hearing_impaired?: boolean|null; visual_impaired?: boolean|null; original?: boolean|null; enabled?: boolean|null; delay_ms?: number|null; mux_options?: Record<string, string>};
 export type TrackOptionCatalog = Record<string, { label: string; group: string; kinds: StreamKind[];
   choices: string[]; editor: 'text' | 'xml' | 'timestamps'; codecs: string[] }>;
 export type AttachmentSetting = { path: string; name: string; mime_type: string; description?: string | null };
@@ -70,6 +70,7 @@ export type Tag = { name: string; value: string };
 export type EditableMetadata = { container_title?: string | null; global_tags_xml?: string | null; format_tokens?: boolean; extra_tags?: Tag[]; remove_tags?: string[] };
 export type Metadata = {
   title: EditableMetadata & {title: string; year?: number|null; synopsis?: string|null; tvmaze_id?: number|null};
+  reference_title_format?: string | null;
   episodes?: (EditableMetadata & {episode: Episode; title?: string|null; synopsis?: string|null; airdate?: string|null; rating?: number|null; tvmaze_id?: number|null})[];
 };
 export type SourceGroup = {

@@ -10,8 +10,8 @@ export function AttachmentsWorkspace({ attachments, onChange, onBrowse }: {
     onChange(attachments.map((attachment, position) => index === position ? { ...attachment, ...update } : attachment));
   }
 
-  return <section className="panel" aria-labelledby="external-attachments-heading">
-    <div className="panel-head"><h2 id="external-attachments-heading">Attachments to add</h2>
+  return <section className="external-attachments" aria-labelledby="external-attachments-heading">
+    <div className="track-section-head"><h2 id="external-attachments-heading">External attachments</h2>
       <button type="button" onClick={onBrowse}>Add attachments</button>
     </div>
     {attachments.length ? <div className="table-wrap"><table aria-label="Output attachments">
@@ -27,6 +27,5 @@ export function AttachmentsWorkspace({ attachments, onChange, onBrowse }: {
         <td><button type="button" onClick={() => onChange(attachments.filter(value => value.path !== item.path))}>Remove</button></td>
       </tr>)}</tbody>
     </table></div> : <p className="empty">No external attachments selected.</p>}
-    <p className="empty">Select source-embedded attachments in the Tracks tab.</p>
   </section>;
 }

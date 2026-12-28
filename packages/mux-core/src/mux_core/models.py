@@ -199,6 +199,7 @@ class TrackChoice(Contract):
     audio_codec: AudioCodec | None = None
     language: str | None = None
     title: str | None = None
+    title_format: str | None = Field(default=None, min_length=1, max_length=500)
     default: bool | None = None
     forced: bool | None = None
     audio_settings: AudioSettings | None = None
@@ -215,7 +216,7 @@ class TrackChoice(Contract):
     @model_serializer(mode="wrap")
     def serialize_choice(self, handler):
         fields = handler(self)
-        for name in ADVANCED_TRACK_FIELDS:
+        for name in (*ADVANCED_TRACK_FIELDS, "title_format"):
             if fields.get(name) is None:
                 fields.pop(name, None)
         if not self.mux_options:
@@ -237,7 +238,7 @@ class TrackChoice(Contract):
         elif self.audio_codec is not None or self.audio_settings is not None:
             raise ValueError("audio codec and settings apply only to encoding")
         if self.kind == StreamKind.ATTACHMENT and any(getattr(self, field) is not None for field in
-                ("language", "title", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS)):
+                ("language", "title", "title_format", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS)):
             raise ValueError("embedded attachments do not support track property overrides")
         return self
 
@@ -325,6 +326,8 @@ class OutputJob(Contract):
 
     @model_validator(mode="after")
     def validate_job(self) -> OutputJob:
+        if any(track.title_format is not None for track in self.tracks):
+            raise ValueError("output jobs require resolved track names")
         if self.global_tags_xml is not None:
             parse_tags(self.global_tags_xml)
         if self.extract:

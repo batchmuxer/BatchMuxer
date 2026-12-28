@@ -24,7 +24,7 @@ from .selection import SelectionPreview
 
 _NUMBER_FIELDS = {"season", "episode", "season_number", "episode_number", "year"}
 _FIELDS = _NUMBER_FIELDS | {"title", "series", "year_suffix", "episode_label", "episode_title", "release_date",
-                           "resolution", "videoCodec", "audioCodec", "rating"}
+                           "resolution", "videoCodec", "audioCodec", "rating", "track_title", "track_language", "track_codec"}
 _ALIASES = {"show": "series", "epsode_title": "episode_title", "episeode_number": "episode_number"}
 _RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
@@ -89,6 +89,13 @@ def _metadata_value(value: str, scope: EditableTags, values: dict[str, str | int
     return _render_fields(value, values) if scope.format_tokens else value
 
 
+def _formatted_title(pattern: str, values: dict[str, str | int], label: str) -> str:
+    rendered = _render_fields(pattern, values)
+    if len(rendered) > 500 or "\x00" in rendered:
+        raise MetadataError(f"formatted {label} must be at most 500 characters and contain no NUL")
+    return rendered
+
+
 def _container_metadata(metadata: MetadataBundle, episode: EpisodeKey | None, details: EpisodeMetadata | None,
                         values: dict[str, str | int]) -> tuple[str, tuple[Tag, ...], str | None]:
     title = metadata.title
@@ -147,11 +154,13 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
         entry = selected[key]
         available = {(a.source.path, s.index): s for a in group.assets for s in a.streams}
         choices = []
+        track_formats = {}
         for track in entry.tracks:
             stream = available.get((track.source_path, track.stream_index))
             if stream is None or stream.kind != track.kind or stream.disposition.attached_pic:
                 raise PlanSafetyError("selected track does not belong to its matched group")
             data = track.model_dump()
+            data.pop("title_format", None)
             if extract:
                 if track.kind not in standalone_kinds:
                     continue
@@ -162,6 +171,8 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
                 for field in ("language", "title", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS):
                     data.pop(field, None)
             elif track.kind != "attachment":
+                if track.title_format is not None:
+                    track_formats[len(choices)] = track.title_format
                 for field in ("language", "title"):
                     if data[field] is None:
                         data[field] = getattr(stream, field)
@@ -205,6 +216,14 @@ def _resolve_outputs(inspection: Inspection, preview: SelectionPreview, *, outpu
             values["videoCodec"] = _clean(stream.codec or "")
         if audio:
             values["audioCodec"] = audio.audio_codec or available[audio.source_path, audio.stream_index].codec or ""
+        if group.episode and metadata.reference_title_format:
+            values["episode_title"] = _formatted_title(metadata.reference_title_format, values, "episode reference title")
+        for index, template in track_formats.items():
+            choice = choices[index]
+            stream = available[choice.source_path, choice.stream_index]
+            track_values = {**values, "track_title": stream.title or "", "track_language": choice.language or "",
+                            "track_codec": choice.audio_codec or stream.codec or ""}
+            choices[index] = choice.model_copy(update={"title": _formatted_title(template, track_values, "track name")})
         # Naming sanitizes token values. Explicit MKV metadata uses the original text.
         filename_values = {key: _clean(value) if isinstance(value, str) and key != "year_suffix" else value
                            for key, value in values.items()}

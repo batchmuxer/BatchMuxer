@@ -67,6 +67,7 @@ class TrackRule(Contract):
     audio_codec: AudioCodec | None = None
     language: str | None = None
     title: str | None = None
+    title_format: str | None = Field(default=None, min_length=1, max_length=500)
     default: bool | None = None
     forced: bool | None = None
     audio_settings: AudioSettings | None = None
@@ -81,7 +82,7 @@ class TrackRule(Contract):
     @model_serializer(mode="wrap")
     def serialize_rule(self, handler):
         fields = handler(self)
-        for name in ADVANCED_TRACK_FIELDS:
+        for name in (*ADVANCED_TRACK_FIELDS, "title_format"):
             if fields.get(name) is None:
                 fields.pop(name, None)
         if not self.mux_options:
@@ -99,14 +100,15 @@ class TrackRule(Contract):
         elif self.audio_codec is not None or self.audio_settings is not None:
             raise ValueError("copy rule cannot specify an audio codec or settings")
         if self.selector.kind == StreamKind.ATTACHMENT and any(getattr(self, field) is not None for field in
-                ("language", "title", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS)):
+                ("language", "title", "title_format", "default", "forced", "commentary", "delay_ms", *TRACK_FLAGS)):
             raise ValueError("embedded attachments do not support track property overrides")
         return self
 
     def choice(self, path: Path, stream: Stream) -> TrackChoice:
         return TrackChoice(source_path=path, stream_index=stream.index, kind=stream.kind,
                            action=self.action, audio_codec=self.audio_codec, language=self.language,
-                           title=self.title, default=self.default, forced=self.forced, audio_settings=self.audio_settings,
+                           title=self.title, title_format=self.title_format,
+                           default=self.default, forced=self.forced, audio_settings=self.audio_settings,
                            commentary=self.commentary, delay_ms=self.delay_ms, mux_options=self.mux_options,
                            **{field: getattr(self, field) for field in TRACK_FLAGS})
 
@@ -117,7 +119,7 @@ class ReferenceTrack(Contract):
 
 
 def _template_schema(rules: tuple[TrackRule, ...], reference_tracks: tuple[ReferenceTrack, ...]) -> int:
-    if any(rule.mux_options for rule in rules):
+    if any(rule.mux_options or rule.title_format for rule in rules):
         return 4
     if (reference_tracks or not any(rule.selector.kind == StreamKind.VIDEO for rule in rules)
             or any(rule.selector.source_name is not None or rule.selector.source_parent is not None for rule in rules)
@@ -318,6 +320,7 @@ def derive_template(matches: MatchResult, *, name: str, reference: EpisodeKey | 
             reference_tracks.append(ReferenceTrack(rule_id=rule_id, choice=choice))
         rules.append(TrackRule(id=rule_id, selector=selector, action=choice.action,
                                audio_codec=choice.audio_codec, language=choice.language, title=choice.title,
+                               title_format=choice.title_format,
                                default=choice.default, forced=choice.forced, audio_settings=choice.audio_settings,
                                commentary=choice.commentary, delay_ms=choice.delay_ms, mux_options=choice.mux_options,
                                **{field: getattr(choice, field) for field in TRACK_FLAGS}))

@@ -70,3 +70,9 @@ The WebUI opens directly to Sources. Track selection resolves automatically as t
 ## Multiplexer workspace update
 
 The WebUI and native WebView share the desktop-style tool rail, Multiplexer tabs, source list, track inspector, and bottom destination controls. The properties pane groups native MKVMerge settings by timing, track tags, video, color and projection, audio, and subtitles. External attachments have a dedicated tab. Metadata exposes direct TVmaze ID and name search, episode sorting, independent reference fields, tag ordering, and batch or episode global XML. Queue progress arrives on one authenticated event stream.
+
+## Unified Tracks checkpoint
+
+Tracks shows the included tracks in output order in the source-track table. Drag a numbered track by its handle, or select it and use the move buttons. Embedded and external attachments are managed in the same tab. Attachments do not have Matroska track positions. Reordering keeps episode overrides associated with their existing track rules.
+
+Metadata accepts an optional reference title format for the series. Within that field, `{episode_title}` is the original reference title. The formatted value is used by filename formats and by any track or container metadata field explicitly configured to use that token. A reference track can also define its own name format using episode tokens and `{track_title}`, `{track_language}`, and `{track_codec}`. Review displays the resolved track names for each episode before approval. Chrome verified a real drag, both move buttons, embedded and external attachments, and two different resolved track names. No mux was started.

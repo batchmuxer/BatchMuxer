@@ -4,13 +4,13 @@ import type { MouseEvent, ReactNode } from 'react';
 export const workspaces = [
   ['sources', 'Sources'], ['matching', 'Matching'],
   ['tracks', 'Multiplexer'], ['metadata', 'Metadata'], ['output', 'Output'],
-  ['attachments', 'Attachments'], ['review', 'Review'], ['queue', 'Queue'],
+  ['review', 'Review'], ['queue', 'Queue'],
 ] as const;
 export type View = typeof workspaces[number][0];
 
 const multiplexerTabs = [
   ['sources', 'Input'], ['matching', 'Matching'], ['tracks', 'Tracks'],
-  ['output', 'Output'], ['attachments', 'Attachments'],
+  ['output', 'Output'],
 ] as const;
 const tools = [
   ['tracks', 'Multiplexer', 'tracks'], ['metadata', 'Metadata', 'metadata'],

@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
-import type { CSSProperties, MouseEvent, PointerEvent } from 'react';
+import type { CSSProperties, DragEvent, MouseEvent, PointerEvent, ReactNode } from 'react';
 import type { Choice, Group, Inspection, Preview, Stream, TrackFlag, TrackOptionCatalog } from './types';
 import { basename, episodeLabel, sizeLabel, trackFlagLabels, trackKey } from './types';
 import { AudioControls } from './AudioControls';
 import { TrackOptions } from './TrackOptions';
+import { FormatTokens, insertToken } from './FormatTokens';
 
 const selectableKinds = new Set(['video', 'audio', 'subtitle', 'attachment']);
 const codecs = ['opus', 'aac', 'ac3', 'eac3', 'flac', 'vorbis', 'mp3', 'pcm'];
@@ -42,7 +43,7 @@ function Divider({ label, size, onResize, reverse = false }: {
     }} />;
 }
 
-export function TrackWorkspace({ inspection, reference, choices, preview, catalog, onAddSources, onReference, onToggle, onEdit, onReorder, onUseOnly }: {
+export function TrackWorkspace({ inspection, reference, choices, preview, catalog, onAddSources, onReference, onToggle, onEdit, onReorder, onUseOnly, attachments }: {
   inspection: Inspection;
   reference: number;
   choices: Record<string, Choice>;
@@ -54,6 +55,7 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
   onEdit: (keys: string[], patch: Partial<Choice>) => void;
   onReorder: (from: string, to: string) => void;
   onUseOnly: (tracks: SourceTrack[]) => void;
+  attachments: ReactNode;
 }) {
   const [episode, setEpisode] = useState(reference);
   const [selected, setSelected] = useState<string[]>([]);
@@ -63,6 +65,8 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
   const [episodeWidth, setEpisodeWidth] = useState(() => savedSize('batchmuxer-episode-width', 174));
   const [propertyWidth, setPropertyWidth] = useState(() => savedSize('batchmuxer-property-width', 336));
   const [dragged, setDragged] = useState<string | null>(null);
+  const [target, setTarget] = useState<string | null>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState('');
   const series = inspection.session.kind === 'series';
@@ -78,14 +82,16 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
   const tracks: SourceTrack[] = group?.assets.flatMap(asset => asset.streams
     .filter(stream => selectableKinds.has(stream.kind) && !stream.disposition.attached_pic)
     .map(track => ({ track, path: asset.source.path, key: trackKey(asset.source.path, track.index) }))) ?? [];
-  const query = filter.trim().toLowerCase();
-  const visibleTracks = tracks.filter(({ track }) => (!kind || kind === track.kind)
-    && (!query || [`#${track.index}`, track.codec, track.language, track.title, track.attachment_name]
-      .some(value => value?.toLowerCase().includes(query))));
   const inherited = preview?.selections.find(item => episodeLabel(item.episode) === episodeLabel(group?.episode ?? null));
   const visibleChoices = editable ? choices : Object.fromEntries((inherited?.tracks ?? []).map(choice => [trackKey(choice.source_path, choice.stream_index), choice]));
-  const order = Object.entries(visibleChoices);
-  const active = tracks.filter(item => selected.includes(item.key));
+  const order = Object.entries(visibleChoices).filter(([, choice]) => choice.kind !== 'attachment').map(([key]) => key);
+  const positions = new Map(order.map((key, index) => [key, index]));
+  const orderedTracks = [...tracks].sort((a, b) => (positions.get(a.key) ?? order.length) - (positions.get(b.key) ?? order.length));
+  const query = filter.trim().toLowerCase();
+  const visibleTracks = orderedTracks.filter(({ key, track, path }) => (!kind || kind === track.kind)
+    && (!query || [basename(path), `#${track.index}`, track.codec, track.language, track.title, track.attachment_name,
+      visibleChoices[key]?.title, visibleChoices[key]?.title_format].some(value => value?.toLowerCase().includes(query))));
+  const active = orderedTracks.filter(item => selected.includes(item.key));
   const selectedTrack = active[0];
   const selectedChoice = selectedTrack ? visibleChoices[selectedTrack.key] : undefined;
   const editableTracks = active.filter(item => visibleChoices[item.key] && item.track.kind !== 'attachment');
@@ -117,6 +123,18 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
 
   function setFlag(flag: TrackFlag, value: string) {
     onEdit(editableTracks.map(item => item.key), { [flag]: value === '' ? null : value === 'true' });
+  }
+
+  function finishDrag() {
+    setDragged(null);
+    setTarget(null);
+  }
+
+  function acceptDrop(event: DragEvent, key: string) {
+    if (!dragged || dragged === key) return false;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    return true;
   }
 
   return <section aria-label="Track editor" className={`track-workspace ${showLeft ? 'with-episodes' : ''} ${showProperties ? 'with-properties' : ''}`} style={style}>
@@ -152,7 +170,13 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
           </tr>)}</tbody>
         </table></div>
       </section>
-      <h2 className="tracks-group-heading">Tracks and attachments</h2>
+      <div className="track-section-head">
+        <h2>Tracks and attachments</h2>
+        {editable && <div className="row-actions">
+          <button type="button" disabled={!active.length} onClick={() => onUseOnly(active)}>Use highlighted only</button>
+          <button type="button" disabled={!Object.keys(visibleChoices).length} onClick={() => onUseOnly([])}>Clear output tracks</button>
+        </div>}
+      </div>
       {!tracks.length && <p className="muted">No selectable tracks in this group.</p>}
       <div className="row-actions track-filters">
         <label>Track type <select value={kind} onChange={event => setKind(event.target.value)}>
@@ -160,38 +184,56 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
           {[...selectableKinds].map(value => <option key={value} value={value}>{value}</option>)}
         </select></label>
         <label>Find tracks <input type="search" value={filter} onChange={event => setFilter(event.target.value)}
-          placeholder="Language, codec, title or #ID" /></label>
+          placeholder="Source, language, codec, title or #ID" /></label>
         <small>{visibleTracks.length} of {tracks.length} tracks</small>
       </div>
-      <div className="table-wrap"><table>
-        <thead><tr><th>Use</th><th>Track</th><th>Type</th><th>Codec</th><th>Language</th><th>Title</th><th>Channels</th><th>Flags</th></tr></thead>
-        <tbody>{group?.assets.map(asset => {
-          const entries = visibleTracks.filter(item => item.path === asset.source.path);
-          if (!entries.length) return null;
-          return <TrackRows key={asset.source.path} entries={entries} primary={asset.source.path === group.primary_path}
-            choices={visibleChoices} editable={editable} selected={selected} onSelect={selectTrack} onToggle={onToggle} />;
+      <div className="table-wrap"><table aria-label="Tracks and attachments">
+        <thead><tr><th>Use</th><th>Order</th><th>Track</th><th>Type</th><th>Codec</th><th>Language</th><th>Title</th><th>Channels</th><th>Flags</th></tr></thead>
+        <tbody>{visibleTracks.map(item => {
+          const { key, path, track } = item;
+          const choice = visibleChoices[key];
+          const position = positions.get(key);
+          const movable = editable && position !== undefined;
+          return <tr key={key} className={[
+            selected.includes(key) ? 'selected-track' : '',
+            target === key && dragged ? 'track-drop-target' : '',
+          ].filter(Boolean).join(' ')}
+            onDragOver={movable ? event => { if (acceptDrop(event, key)) setTarget(key); } : undefined}
+            onDrop={movable ? event => {
+              if (acceptDrop(event, key) && dragged) onReorder(dragged, key);
+              finishDrag();
+            } : undefined}>
+            <td><input type="checkbox" checked={!!choice} disabled={!editable} aria-label={`Include ${trackName(item)}`}
+              onChange={() => onToggle(path, track)} /></td>
+            <td className="track-position">
+              {movable && <span className="track-drag-handle" draggable
+                aria-label={`Drag ${trackName(item)}`} title="Drag to change output order"
+                onDragStart={event => {
+                  event.dataTransfer.setData('text/plain', key);
+                  event.dataTransfer.effectAllowed = 'move';
+                  setDragged(key);
+                }} onDragEnd={finishDrag}>⠿</span>}
+              {position === undefined ? '—' : position + 1}
+            </td>
+            <td title={path}>
+              <button type="button" className="link-button" aria-pressed={selected.includes(key)}
+                onClick={event => selectTrack(event, key)}>{`#${track.index}`}</button>
+              <small className="track-source-name">{basename(path)}</small>
+            </td>
+            <td className="stream-type">{track.kind}</td><td>{track.codec || '—'}</td>
+            <td>{choice?.language ?? track.language ?? '—'}</td>
+            <td>{choice?.title_format ?? choice?.title ?? track.title ?? track.attachment_name ?? '—'}</td>
+            <td>{track.channels ?? '—'}</td>
+            <td>{[(choice?.default ?? track.disposition.default) && 'Default', (choice?.forced ?? track.disposition.forced) && 'Forced',
+              (choice?.hearing_impaired ?? track.disposition.hearing_impaired) && 'SDH',
+              (choice?.visual_impaired ?? track.disposition.visual_impaired) && 'Visual impaired',
+              (choice?.original ?? track.disposition.original) && 'Original', choice?.enabled === false && 'Disabled',
+              (choice?.commentary ?? track.disposition.commentary) && 'Commentary'].filter(Boolean).join(', ') || '—'}</td>
+          </tr>;
         })}</tbody>
       </table></div>
       {tracks.length > 0 && !visibleTracks.length && <p className="empty">No tracks match the filters.</p>}
-      <div className="row-actions">
-        <h2>Output track order</h2>
-        {editable && <>
-          <button type="button" disabled={!active.length} onClick={() => onUseOnly(active)}>Use highlighted only</button>
-          <button type="button" disabled={!order.length} onClick={() => onUseOnly([])}>Clear output tracks</button>
-        </>}
-      </div>
-      <ol className="output-tracks" aria-label="Output track order">{order.map(([key, choice], index) => {
-        const label = `${basename(choice.source_path)} #${choice.stream_index}`;
-        return <li key={key} draggable={editable} onDragStart={event => { setDragged(key); event.dataTransfer.effectAllowed = 'move'; }}
-          onDragEnd={() => setDragged(null)} onDragOver={event => { if (dragged) event.preventDefault(); }}
-          onDrop={event => { event.preventDefault(); if (dragged && dragged !== key) onReorder(dragged, key); setDragged(null); }}>
-          <span>{label} · {choice.kind} · {choice.audio_codec ?? 'copy'}</span>
-          {editable && <span className="row-actions">
-            <button type="button" aria-label={`Move ${label} up`} disabled={index === 0} onClick={() => onReorder(key, order[index - 1][0])}>↑</button>
-            <button type="button" aria-label={`Move ${label} down`} disabled={index === order.length - 1} onClick={() => onReorder(key, order[index + 1][0])}>↓</button>
-          </span>}
-        </li>;
-      })}</ol>
+      {attachments}
     </div>
     {showProperties && <Divider label="Resize track properties" size={propertyWidth} reverse onResize={value => resize(value, 'batchmuxer-property-width', setPropertyWidth)} />}
     {showProperties && <aside className="properties-pane">
@@ -204,11 +246,23 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
           <fieldset className="property-fields"><legend>General options</legend>
           <label className="field">Track name<input placeholder={selectedChoice?.title === '' ? 'No track name' : selectedTrack.track.title ?? 'Preserve source title'}
             value={editableTracks.every(item => visibleChoices[item.key].title === selectedChoice?.title) ? selectedChoice?.title ?? '' : ''}
-            onChange={event => onEdit(editableTracks.map(item => item.key), { title: event.target.value || null })} /></label>
+            onChange={event => onEdit(editableTracks.map(item => item.key), { title: event.target.value || null, title_format: null })} /></label>
           <div className="row-actions">
-            <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: '' })}>Clear track name</button>
-            <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: null })}>Preserve track name</button>
+            <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: '', title_format: null })}>Clear track name</button>
+            <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: null, title_format: null })}>Preserve track name</button>
           </div>
+          <label className="field">Track name format<input ref={nameInput} maxLength={500}
+            value={editableTracks.every(item => visibleChoices[item.key].title_format === selectedChoice?.title_format) ? selectedChoice?.title_format ?? '' : ''}
+            placeholder={series ? '{episode_label} — {episode_title}' : '{title} — {track_title}'}
+            onChange={event => onEdit(editableTracks.map(item => item.key), { title_format: event.target.value || null })} /></label>
+          <FormatTokens series={series} track onInsert={token => insertToken(nameInput.current?.value ?? '', token, nameInput.current,
+            value => onEdit(editableTracks.map(item => item.key), { title_format: value }))} />
+          {selectedTrack && positions.has(selectedTrack.key) && <div className="row-actions">
+            <button type="button" disabled={positions.get(selectedTrack.key) === 0}
+              onClick={() => onReorder(selectedTrack.key, order[positions.get(selectedTrack.key)! - 1])}>Move track up</button>
+            <button type="button" disabled={positions.get(selectedTrack.key) === order.length - 1}
+              onClick={() => onReorder(selectedTrack.key, order[positions.get(selectedTrack.key)! + 1])}>Move track down</button>
+          </div>}
           <label className="field">Language<input placeholder={selectedTrack.track.language ?? 'Preserve source language'}
             value={editableTracks.every(item => visibleChoices[item.key].language === selectedChoice?.language) ? selectedChoice?.language ?? '' : ''}
             onChange={event => onEdit(editableTracks.map(item => item.key), { language: event.target.value || null })} /></label>
@@ -260,36 +314,4 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
       {!selectedTrack && <p>Select a track to edit its properties.</p>}
     </aside>}
   </section>;
-}
-
-function TrackRows({ entries, primary, choices, editable, selected, onSelect, onToggle }: {
-  entries: SourceTrack[];
-  primary: boolean;
-  choices: Record<string, Choice>;
-  editable: boolean;
-  selected: string[];
-  onSelect: (event: MouseEvent<HTMLButtonElement>, key: string) => void;
-  onToggle: (path: string, stream: Stream) => void;
-}) {
-  return <>
-    <tr className="source-track-group"><td colSpan={8} title={entries[0].path}>{basename(entries[0].path)}{primary && ' · Primary'}</td></tr>
-    {entries.map(item => {
-      const stream = item.track;
-      const choice = choices[item.key];
-      return <tr key={item.key} className={selected.includes(item.key) ? 'selected-track' : undefined}>
-        <td><input type="checkbox" checked={!!choice} disabled={!editable} aria-label={`Include ${trackName(item)}`}
-          onChange={() => onToggle(item.path, stream)} /></td>
-        <td><button type="button" className="link-button" aria-pressed={selected.includes(item.key)}
-          onClick={event => onSelect(event, item.key)}>{`#${stream.index}`}</button></td>
-        <td className="stream-type">{stream.kind}</td><td>{stream.codec || '—'}</td>
-        <td>{choice?.language ?? stream.language ?? '—'}</td><td>{choice?.title ?? stream.title ?? stream.attachment_name ?? '—'}</td>
-        <td>{stream.channels ?? '—'}</td>
-        <td>{[(choice?.default ?? stream.disposition.default) && 'Default', (choice?.forced ?? stream.disposition.forced) && 'Forced',
-          (choice?.hearing_impaired ?? stream.disposition.hearing_impaired) && 'SDH',
-          (choice?.visual_impaired ?? stream.disposition.visual_impaired) && 'Visual impaired',
-          (choice?.original ?? stream.disposition.original) && 'Original', choice?.enabled === false && 'Disabled',
-          (choice?.commentary ?? stream.disposition.commentary) && 'Commentary'].filter(Boolean).join(', ') || '—'}</td>
-      </tr>;
-    })}
-  </>;
 }

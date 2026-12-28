@@ -67,6 +67,7 @@ class EpisodeMetadata(EditableTags):
 class MetadataBundle(Contract):
     title: TitleMetadata
     episodes: tuple[EpisodeMetadata, ...] = ()
+    reference_title_format: str | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def unique(self) -> MetadataBundle:
@@ -218,4 +219,4 @@ def apply_tvmaze_metadata(current: MetadataBundle, retrieved: MetadataBundle,
         if fields and fetched.tvmaze_id is not None:
             updates["tvmaze_id"] = fetched.tvmaze_id
         episodes[key] = EpisodeMetadata.model_validate({**old.model_dump(), **updates})
-    return MetadataBundle(title=title, episodes=tuple(episodes.values()))
+    return MetadataBundle(title=title, episodes=tuple(episodes.values()), reference_title_format=current.reference_title_format)

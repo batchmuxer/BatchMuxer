@@ -42,6 +42,15 @@ function currentFilenameTokens(pattern: string) { return pattern.replace(/(?<!\{
 function linePaths(text:string) {return text.split('\n').map(x=>x.trim()).filter(Boolean);}
 function baseChoice(path:string, stream:Stream):Choice {return {source_path:path,stream_index:stream.index,kind:stream.kind,action:'copy',audio_codec:null,language:null,title:null,default:null,forced:null};}
 
+function takeDesktopToken() {
+  if (window.location.hostname !== '127.0.0.1' || !window.location.hash.startsWith('#desktop-token=')) return '';
+  const token = new URLSearchParams(window.location.hash.slice(1)).get('desktop-token') ?? '';
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  return token;
+}
+
+const desktopToken = takeDesktopToken();
+
 export function App() {
   const [api,setApi]=useState<Api|null>(null), [token,setToken]=useState(''), [config,setConfig]=useState<Config|null>(null);
   const [queueConnection, setQueueConnection] = useState(false);
@@ -332,9 +341,31 @@ export function App() {
       setNotice(!report && settings.sources.length ? 'Settings imported. Check the source paths and inspect again.' : 'Settings imported.');
     });
   }
-  async function connect(e:FormEvent) {
-    e.preventDefault();
-    await action('Connecting',async()=>{const client=new Api(token.trim());const cfg=await client.request<Config>('/api/config');await refresh(client);setConfig(cfg);setApi(client);setToken('');setWorkspace(cfg.roots[0]||'');setOutputDir(cfg.roots[0]?cfg.roots[0].replace(/[\\/]$/,'')+(cfg.roots[0].includes('\\')?'\\':'/')+'outputs':'');setNotice('Connected to local service');});
+  async function connectWithToken(value: string) {
+    await action('Connecting', async () => {
+      const client = new Api(value.trim());
+      const cfg = await client.request<Config>('/api/config');
+      await refresh(client);
+      setConfig(cfg);
+      setApi(client);
+      setToken('');
+      const root = cfg.roots[0] ?? '';
+      setWorkspace(root);
+      setOutputDir(root ? root.replace(/[\\/]$/, '') + (root.includes('\\') ? '\\' : '/') + 'outputs' : '');
+      setNotice('Connected to local service');
+    });
+  }
+  const initialToken = useRef(desktopToken);
+  useEffect(() => {
+    const initial = initialToken.current;
+    if (initial) {
+      initialToken.current = '';
+      void connectWithToken(initial);
+    }
+  }, []);
+  function connect(event: FormEvent) {
+    event.preventDefault();
+    void connectWithToken(token);
   }
   async function match(event: FormEvent) {
     event.preventDefault();
@@ -398,16 +429,21 @@ export function App() {
   }
 
   function reorderChoice(from: string, to: string) {
-    setChoices(previous => {
-      const entries = Object.entries(previous);
-      const fromIndex = entries.findIndex(([key]) => key === from);
-      const toIndex = entries.findIndex(([key]) => key === to);
-      if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return previous;
-      const [entry] = entries.splice(fromIndex, 1);
-      entries.splice(toIndex, 0, entry);
-      return Object.fromEntries(entries);
-    });
-    resetSelection();
+    const entries = Object.entries(choices);
+    const previousPositions = new Map(entries.map(([key], index) => [key, index]));
+    const fromIndex = previousPositions.get(from);
+    const toIndex = previousPositions.get(to);
+    if (fromIndex === undefined || toIndex === undefined || fromIndex === toIndex) return;
+    const [entry] = entries.splice(fromIndex, 1);
+    entries.splice(toIndex, 0, entry);
+    const ruleId = (index: number) => `track-${String(index + 1).padStart(2, '0')}`;
+    const ruleMap = new Map(entries.map(([key], index) => [ruleId(previousPositions.get(key)!), ruleId(index)]));
+    setChoices(Object.fromEntries(entries));
+    setOverrides(previous => previous.map(episode => ({ ...episode,
+      rules: episode.rules.map(rule => ({ ...rule, rule_id: ruleMap.get(rule.rule_id) ?? rule.rule_id })),
+    })));
+    setSelection(null);
+    clearPlan();
   }
   function toggleChoice(path:string,s:Stream) {const key=trackKey(path,s.index);setChoices(prev=>{const next={...prev};if(next[key])delete next[key];else next[key]=baseChoice(path,s);return next;});resetSelection();}
   async function buildPlan(event: FormEvent) {
@@ -558,6 +594,7 @@ export function App() {
       </Panel> : <>
         <Issues issues={issues}/>
         <TrackWorkspace key={inspection.session.id} inspection={inspection} reference={groupIndex} choices={choices} preview={preview ?? null}
+          attachments={<AttachmentsWorkspace attachments={externalAttachments} onChange={updateAttachments} onBrowse={() => setBrowser('attachments')} />}
           catalog={catalog} onAddSources={() => { navigate('sources'); setBrowser('sources'); }}
           onReference={index => { initGroup(inspection, index); resetSelection(); }} onToggle={toggleChoice}
           onEdit={updateChoices} onReorder={reorderChoice} onUseOnly={tracks => {
@@ -615,10 +652,8 @@ export function App() {
         busy={!!busy} onChange={(value, options) => { setPattern(value); setNaming(options); clearPlan(); }}
         onReview={buildPlan} onMetadata={() => navigate('metadata')}>
         {attachmentInput.error && <p className="error" role="alert">{attachmentInput.error}</p>}
-        <button type="button" onClick={() => navigate('attachments')}>Manage attachments</button>
+        <button type="button" onClick={() => navigate('tracks')}>Manage attachments</button>
       </OutputWorkspace> : <p className="empty">Inspect the current sources before configuring output.</p>)}
-      {view === 'attachments' && <AttachmentsWorkspace attachments={externalAttachments}
-        onChange={updateAttachments} onBrowse={() => setBrowser('attachments')} />}
       {view === 'review' && <>
         {!plan && <p className="empty">Choose Review outputs in Output to inspect the exact files before processing.</p>}
         {plan && <ReviewPlan stored={plan} busy={!!busy} approver={approver} confirmed={confirmed}

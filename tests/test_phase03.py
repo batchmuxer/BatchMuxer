@@ -489,6 +489,34 @@ class TrackOnlyOutputTests(Fixture):
         self.assertEqual(job.title, "S04E01: Coast / sea")
         self.assertEqual(job.tags, (Tag(name="COMMENT", value="Part 01, 2026-01-15"),))
 
+    def test_reference_and_track_title_formats_inherit_and_resolve_before_approval(self):
+        asset, inspection, original = self.fixture_selection()
+        second_path = self.root / asset.source.path.name.replace("S04E01", "S04E02")
+        second_path.write_bytes(b"companion episode")
+        second = asset.model_copy(update={"source": SourceSnapshot.from_path(second_path)})
+        session = Session(name=inspection.session.name, kind="series", sources=(asset.source, second.source))
+        matches = match_session(session, [asset, second])
+        inspection = Inspection(session=session, matches=matches)
+        first, second_episode = EpisodeKey.parse("S04E01"), EpisodeKey.parse("S04E02")
+        audio, subtitle = original.selections[0].tracks
+        subtitle = subtitle.model_copy(update={"title_format": "{episode_title} / {track_codec}"})
+        template = derive_template(matches, name="Reference", reference=first, choices=(subtitle, audio))
+        selection = preview_selection(matches, template)
+        self.assertEqual(selection.selections[1].tracks[0].title_format, subtitle.title_format)
+        metadata = MetadataBundle(title=TitleMetadata(title="Fixture"), reference_title_format="{episode_number:02} {episode_title}",
+                                  episodes=(EpisodeMetadata(episode=first, title="Coast"),
+                                            EpisodeMetadata(episode=second_episode, title="Sea {literal}")))
+        plan = materialize_plan(inspection, selection, output_dir=self.root, metadata=metadata)
+        self.assertEqual([job.tracks[0].title for job in plan.jobs], ["01 Coast / subrip", "02 Sea {literal} / subrip"])
+        self.assertTrue(all([track.kind for track in job.tracks] == ["subtitle", "audio"] for job in plan.jobs))
+        self.assertTrue(all(job.title == "" and not job.tags for job in plan.jobs))
+        self.assertNotIn("title_format", plan.model_dump_json())
+        with self.assertRaisesRegex(ValidationError, "resolved track names"):
+            OutputJob(output_path=plan.jobs[0].output_path, tracks=(subtitle, audio))
+        with self.assertRaisesRegex(MetadataError, "unsupported formatting token"):
+            materialize_plan(inspection, selection, output_dir=self.root,
+                             metadata=metadata.model_copy(update={"reference_title_format": "{episode_title.attr}"}))
+
     def test_native_execution_copies_exact_ffprobe_index_and_validates_container(self):
         asset, inspection, preview = self.fixture_selection()
         plan = materialize_plan(inspection, preview, naming=OutputNaming(mode="standalone"), output_dir=self.root)
