@@ -23,7 +23,7 @@ export function OutputWorkspace({ api, request, series, pattern, naming, busy, o
     if (!request) return;
     let active = true;
     const delay = window.setTimeout(() => {
-      api.request<OutputRow[]>('/api/output-preview', JSON.parse(request)).then(rows => {
+      api.request<OutputRow[]>('/api/workspace/output-preview', JSON.parse(request)).then(rows => {
         if (active) setPreview({ request, rows });
       }, reason => {
         if (active) setPreview({ request, rows: [], error: reason instanceof Error ? reason.message : String(reason) });
@@ -83,7 +83,7 @@ export function OutputWorkspace({ api, request, series, pattern, naming, busy, o
       {naming.mode !== 'standalone' && children}
       {current?.error && <p className="error" role="alert">{current.error}</p>}
       {request && !current && <p role="status">Updating output preview…</p>}
-      {!request && <p className="muted">Choose a destination and resolve batch selection in Multiplexer.</p>}
+      {!request && <p className="muted">Choose a destination and select tracks in Multiplexer.</p>}
       {!!rows.length && <div className="table-wrap"><table aria-label="Output filenames">
         <thead><tr><th>{series ? 'Episode' : 'Movie'}</th><th>Output path</th><th>Validation</th></tr></thead>
         <tbody>{rows.map(row => <tr key={`${episodeLabel(row.episode)}-${row.path}`}>

@@ -4,18 +4,18 @@
 
 - R01: Support Windows/Linux desktop, web UI, headless server, CLI, Python library and Docker.
 - R02: Support local media files/folders, archives and URL acquisition; prefer Aria2 and 7-Zip for the latter two.
-- R03: Organize work in explicitly assigned movie or series sessions.
+- R03: Provide Movie and Series modes in the source-first workspace.
 - R04: Discover media, probe streams, match related episode/movie inputs and allow manual corrections.
 - R05: Select video, audio, subtitles and relevant attachments; preserve or override track titles, languages, default and forced flags.
 - R06: For series, derive batch selections from a reference episode and permit per-episode overrides.
 - R07: Video is copy-only. Audio can copy or encode to Opus, AAC, AC-3, E-AC-3, FLAC, Vorbis, MP3 or PCM.
 - R08: Resolve metadata via TVmaze or manual entry and allow configurable output formatting.
-- R09: Export/import versioned YAML/JSON templates and materialize a reviewable, immutable job plan.
+- R09: Import and export a versioned settings file containing sources, track selections, and output configuration. Materialize a reviewable, immutable job plan separately.
 - R10: Require explicit plan approval before any mux execution; detect changes and require reapproval.
 - R11: Use FFmpeg for audio encode and MKVMerge for final MKV. Separate planning from execution.
 - R12: Support scheduling, progress, cancellation, log/artifact capture and structured failures.
 - R13: Validate outputs and publish atomically without overwriting or modifying input files by default.
-- R14: Persist sessions, templates, jobs and history through SQLite.
+- R14: Persist jobs, approvals, and history through SQLite. Persist editable workspace settings through explicit file export.
 - R15: Provide diagnostic checks for missing external tools and clear validation/error messages.
 
 ## Nonfunctional requirements

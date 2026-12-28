@@ -1,6 +1,6 @@
 # BatchMuxer
 
-Local-first batch Matroska authoring for movie and series sessions. One shared Python core powers a CLI, headless API, React web workspace and Tauri desktop wrapper. Video is copy-only; only audio may be encoded.
+Local-first batch Matroska authoring for movies and series. One shared Python core powers a CLI, headless API, React web workspace and Tauri desktop wrapper. Video is copy-only; only audio may be encoded.
 
 **Status: 0.1.0 MVP source checkpoint — all five planned implementation blocks.** Real media-tool and web-to-API integration tests pass on Linux. Native desktop installers, visual browser testing and Docker runtime verification still need their target environments. See [release checklist](docs/RELEASE_CHECKLIST.md).
 
@@ -39,11 +39,11 @@ uv run batchmuxer-server
 
 Open **http://127.0.0.1:8000/** and enter your local token. Use paths inside the configured media directory. The token is held in UI memory, not permanent browser storage. Keep the service loopback-only and your token private. Network acquisition and TVmaze requests are off by default.
 
-1. Create a movie/series session and inspect sources.
-2. Review the groups, choose reference tracks, configure audio and track settings.
-3. Save/import a template, resolve the batch and apply any episode overrides.
-4. Enter metadata and output formatting; generate and inspect the exact plan.
-5. Explicitly approve, then enqueue; monitor progress, cancel where needed and inspect logs.
+1. Add files, directories, archives, or URLs in **Sources**, choose Movie or Series, then inspect and match.
+2. Select tracks in **Multiplexer** and edit audio, flags, and episode overrides. Batch selection updates automatically.
+3. Use **File → Export settings** to save your work and **File → Import settings** to reopen it.
+4. Configure your destination and format in **Output**, then click **Review outputs**.
+5. Approve the exact tracks and output paths, then enqueue. Monitor jobs and view logs in **Queue**.
 
 The service never overwrites an existing output. It requires a separate state directory and a destination filesystem supporting hard links.
 

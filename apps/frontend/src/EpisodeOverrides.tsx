@@ -54,8 +54,8 @@ export function EpisodeOverrides({ inspection, rules, overrides, preview, onChan
         })}
       </select>
     </label>
-    <div className="table-wrap"><table aria-label="Template rule overrides">
-      <thead><tr><th scope="col">Template track</th><th scope="col">Episode action</th><th scope="col">Batch action</th></tr></thead>
+    <div className="table-wrap"><table aria-label="Episode track overrides">
+      <thead><tr><th scope="col">Reference track</th><th scope="col">Episode action</th><th scope="col">Batch action</th></tr></thead>
       <tbody>{rules.map(rule => {
         const override = current?.rules.find(edit => edit.rule_id === rule.id);
         const action = override ? (override.replacement ? trackKey(override.replacement.source_path, override.replacement.stream_index) : 'omit') : 'inherit';

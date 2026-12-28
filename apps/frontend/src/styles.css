@@ -87,7 +87,7 @@ progress { width: 75px; vertical-align: middle; accent-color: var(--accent); }
   background: var(--workspace);
 }
 .workspace-chrome { position: sticky; top: 0; z-index: 2; }
-.menu-bar, .workspace-nav, .session-toolbar, .status-bar, .browser-toolbar {
+.menu-bar, .workspace-nav, .batch-toolbar, .status-bar, .browser-toolbar {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -126,10 +126,10 @@ progress { width: 75px; vertical-align: middle; accent-color: var(--accent); }
   background: var(--surface);
   font-weight: 650;
 }
-.session-toolbar { background: var(--surface); border-bottom: 1px solid var(--border); }
-.session-toolbar > strong { max-width: 25%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 10px; }
-.session-toolbar input { min-width: 70px; flex: 1; }
-.session-toolbar label, .session-toolbar button { white-space: nowrap; }
+.batch-toolbar { background: var(--surface); border-bottom: 1px solid var(--border); }
+.batch-toolbar > strong { max-width: 25%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 10px; }
+.batch-toolbar input { min-width: 70px; flex: 1; }
+.batch-toolbar label, .batch-toolbar button { white-space: nowrap; }
 .status-bar {
   position: sticky;
   bottom: 0;
@@ -209,8 +209,8 @@ td small { display: block; }
 
 @media (max-width: 680px) {
   .columns, .columns.source-workspace { grid-template-columns: minmax(0, 1fr); }
-  .session-toolbar { flex-wrap: wrap; }
-  .session-toolbar > strong { max-width: 100%; flex-basis: 100%; margin: 0; }
+  .batch-toolbar { flex-wrap: wrap; }
+  .batch-toolbar > strong { max-width: 100%; flex-basis: 100%; margin: 0; }
   .workspace-main { padding: 6px; }
   .status-bar { gap: 4px; }
 }

@@ -4,7 +4,7 @@ Status: 0.1.0 MVP source implementation (all five planned work packages). Produc
 
 ## Product and invariants
 
-BatchMuxer is a local-first, batch Matroska authoring tool. A user builds a movie or series session, acquires/discovers media, matches companion inputs, chooses tracks, reviews a concrete output plan, explicitly approves it, and then executes jobs. Video is always stream-copied; only audio can optionally be encoded. Original inputs are not modified by default. No mux execution may occur without a validated, explicitly approved immutable plan.
+BatchMuxer is a local-first, batch Matroska authoring tool. A user opens the Sources workspace, acquires or discovers media, chooses Movie or Series, matches companion inputs, selects tracks, reviews a concrete output plan, explicitly approves it, and then executes jobs. Video is always stream-copied; only audio can optionally be encoded. Original inputs are not modified by default. No mux execution may occur without a validated, explicitly approved immutable plan.
 
 ## Technology decisions
 
@@ -14,7 +14,7 @@ BatchMuxer is a local-first, batch Matroska authoring tool. A user builds a movi
 | CLI | Typer, Rich |
 | Server | FastAPI, Uvicorn |
 | Persistence | SQLite, SQLAlchemy, Alembic |
-| Templates | YAML/JSON, versioned schemas |
+| Settings files | Versioned JSON, shared by WebUI and CLI |
 | Web | React, TypeScript, Vite |
 | Desktop (Windows/Linux) | Tauri; reuse web UI |
 | Tooling | uv workspace, Pytest |
@@ -32,9 +32,9 @@ flowchart TD
  CLI[CLI] --> CORE
  API --> CORE[Shared mux_core]
  PY[Python library] --> CORE
- CORE --> SES[Session / acquisition / discovery]
+ CORE --> SES[Sources / acquisition / discovery]
  SES --> PROBE[Probe and match]
- PROBE --> SEL[Track selection / template inheritance]
+ PROBE --> SEL[Track selection / reference inheritance]
  SEL --> PLAN[Resolve metadata / output / validate plan]
  PLAN --> APPROVAL[Explicit approval]
  APPROVAL --> QUEUE[Execution / scheduler]
@@ -50,7 +50,7 @@ flowchart TD
 
 ## Module boundaries
 
-`packages/mux-core/src/mux_core/` is dependency-light and UI-free. Public DTOs are validated, versioned where persisted, and JSON serializable. The authoritative application state is in core/service storage, never duplicated in clients.
+`packages/mux-core/src/mux_core/` is dependency-light and UI-free. Public DTOs are validated, versioned where persisted, and JSON serializable. The client holds the current editable settings. The core and service validate them and persist authoritative inspections, plan revisions, approvals, and jobs.
 
 | Boundary | Responsibility |
 |---|---|

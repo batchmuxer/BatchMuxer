@@ -4,7 +4,7 @@
 
 Use your own or authorized media. Keep sources in a dedicated existing directory and choose a new destination subdirectory for output. The API allows only configured roots. The SQLite database, acquired-file staging records and artifacts are service state; keep the service data directory separate from every authorized media root. Back up state while the service is stopped.
 
-Local inventory includes standalone font, XML, and chapter files. Folder-based session inspection probes playable media and subtitle streams. Add standalone files such as fonts explicitly in the plan's attachments. Chapter authoring is pending.
+Local inventory includes standalone font, XML, and chapter files. Folder inspection probes playable media and subtitle streams. Add standalone files such as fonts explicitly in the plan's attachments. Chapter authoring is pending.
 
 An existing output is never silently replaced. Choose a different name or destination, then regenerate and approve. If an input changes after inspection, inspect again and create a fresh plan. Plans made by earlier checkpoints are not guaranteed execution-compatible with the final probe schema.
 
@@ -12,35 +12,30 @@ An existing output is never silently replaced. Choose a different name or destin
 
 Follow README startup. Multiple roots are separated by the OS path separator (colon on Linux, semicolon on Windows). Specify absolute source paths (one per line); these are paths on the service machine, not browser uploads. The source screen also accepts archive extraction and explicit online URL acquisition. Enable network operations at service launch using `BATCHMUXER_ALLOW_NETWORK=1` only if wanted; acquisition also requires per-request consent.
 
-Use **Home / Sessions** to reopen a saved draft, or **Session → Save session** or `Ctrl+S` to save edits. **Sources** accepts file and directory paths directly, with a server-side picker and a subdirectory scan option. Files that already exist on the server are read in place. Archives and direct URLs are separate acquisition actions. Generating a plan saves the active session revision. Editing and saving that draft invalidates approval and first enqueue for plans tied to earlier revisions. Already queued jobs retain their frozen plans.
+Start in **Sources**, add media and choose Movie or Series. Select **Inspect & match** to open the track list or review matching issues. **File → New** clears the current workspace. **File → Export settings** (`Ctrl+S`) downloads a BatchMuxer JSON file. **File → Import settings** (`Ctrl+O`) reopens it and probes the referenced sources again. The file includes source paths, matching rules, selected tracks, season policies, metadata and output settings. Paths are absolute on the service machine and must be inside its configured media roots. Settings files carry no approvals and importing starts no jobs.
 
-Use **Extract archive** for a local archive path, or **Direct URL** to stage a media file or archive. For an archive URL, select **Extract after download** to run both stages in one job. **Acquisition tasks** appears in Sources and Queue with progress and cancel controls. Use **Add staged sources** to add a completed acquisition to the active session.
+Use **Extract archive** for a local archive path, or **Direct URL** to stage a media file or archive. For an archive URL, select **Extract after download** to run both stages in one job. **Acquisition tasks** appears in Sources and Queue with progress and cancel controls. Use **Add staged sources** to add a completed acquisition to the current workspace.
 
-In **Multiplexer**, use **Clear output tracks** to start from an empty selection or **Use highlighted only** to keep just the highlighted rows. Each source has its own track group. A reference template can contain only audio, only subtitles, video, or a combination. Select any episode as the reference and use the properties panel to edit names, language, flags, sync delay, and audio processing. Use **Omit where missing** for an optional track, then resolve the batch again.
+In **Multiplexer**, use **Clear output tracks** to start from an empty selection or **Use highlighted only** to keep just the highlighted rows. Each source has its own track group. The reference selection can contain only audio, only subtitles, video, or a combination. Select any episode as the reference and use the properties panel to edit names, language, flags, sync delay, and audio processing. Use **Omit where missing** for an optional track, to update the batch automatically.
 
 **Ambiguous tracks by season** offers **Ask me**, **Prefer a named source**, **Take the first match**, or **Omit the ambiguous track**. First match uses source path and then FFprobe stream index, in ascending order. Preferred-source ties still need an episode override. An explicit episode override takes priority. Review shows automatic choices and omissions. An episode needs at least one output media track.
 
 In **Metadata**, set the Matroska container title independently of the naming title. Add, replace, omit, or restore global MKV tags. In series mode, select an episode to override its title, description, or tags. In movie mode, select a source to import its metadata and edit it before review.
 
-In **Output**, choose **Matroska file** for one MKV per movie or episode, including audio-only or subtitle-only MKVs. Choose **Standalone audio and subtitle files** to extract selected audio, subtitles, or both as individual files. The codec determines each extension. A single saved template can be used with either output type. Choose Matroska to carry MKV tags, flags, attachments, and sync offsets. Some codecs, including VobSub, currently require Matroska output. A nested layout can use `{series}/Season {season:02}`. The `{series}` token reads the series title from Metadata.
+In **Output**, choose **Matroska file** for one MKV per movie or episode, including audio-only or subtitle-only MKVs. Choose **Standalone audio and subtitle files** to extract selected audio, subtitles, or both as individual files. The codec determines each extension. The same track selection works with either output type. Choose Matroska to carry MKV tags, flags, attachments, and sync offsets. Some codecs, including VobSub, currently require Matroska output. A nested layout can use `{series}/Season {season:02}`. The `{series}` token reads the series title from Metadata.
 
 Click **Review outputs** to inspect paths, exact stream IDs, properties, metadata, and season decisions. Approve the exact plan and enqueue it as separate actions. **Queue** shows persisted progress, logs, and cancellation. Closing the browser leaves the service running.
 
 ## CLI
 
-The CLI works without a browser or server. The [Phase 2 guide](PHASE_02_WORKFLOW.md) includes reference choices and override formats.
+The CLI can open the same settings file without a browser or server. It probes the sources and prints an exact output review.
 
 ```sh
 uv run batchmuxer doctor
-uv run batchmuxer scan /path/to/media
-uv run batchmuxer probe /path/to/media/Movie.mkv
-uv run batchmuxer match /path/to/media --kind series --name "Sample Series" > matches.json
-uv run batchmuxer template-create matches.json --choices choices.json --name "My tracks" --reference S01E01 > template.yaml
-uv run batchmuxer preview matches.json template.yaml > preview.json
-uv run batchmuxer plan matches.json preview.json --output-dir /path/to/new-outputs > plan.json
+uv run batchmuxer review-settings batchmuxer-settings.json > plan.json
 ```
 
-Add `--standalone` to the plan command to write individual files. Use `--standalone-tracks audio` or `--standalone-tracks subtitle` to extract only that kind. Supply season policies with `batchmuxer preview --season-policies policies.json`. Each entry has a `season` and an `action` of `ask`, `prefer_source`, `first`, or `omit`. The preferred source action also takes a `source_label`, absolute `preferred_paths`, and optional `excluded_paths`.
+Existing scripts can continue to use the discovery, matching, track rule, and planning commands documented in the [Phase 2 guide](PHASE_02_WORKFLOW.md).
 
 Review the entire plan JSON before running the next two commands. Approval is bound to the canonical plan digest, not just its filename.
 

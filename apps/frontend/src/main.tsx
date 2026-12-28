@@ -1,9 +1,9 @@
-import { StrictMode, useEffect, useMemo, useState } from 'react';
+import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FormEvent, ReactNode } from 'react';
 import { Api, exportJson } from './api';
 import { basename, episodeLabel, trackKey } from './types';
-import type { AcquisitionJob, Choice, Config, DraftSettings, EpisodeOverride, Group, Inspection, Issue, Job, Kind, Metadata, OutputNaming, Preview, SeasonPolicy, SessionDraft, SourceGroup, StoredPlan, Stream, Template, Tool } from './types';
+import type { AcquisitionJob, Choice, Config, EpisodeOverride, Group, Inspection, Issue, Job, Kind, Metadata, OutputNaming, SeasonPolicy, SourceGroup, StoredPlan, Stream, Tool, WorkspaceDocument, WorkspaceRevision, WorkspaceSelection, WorkspaceSettings } from './types';
 import { AcquisitionJobs } from './AcquisitionJobs';
 import { OutputWorkspace } from './OutputWorkspace';
 import { MetadataWorkspace } from './MetadataWorkspace';
@@ -42,16 +42,21 @@ function baseChoice(path:string, stream:Stream):Choice {return {source_path:path
 
 export function App() {
   const [api,setApi]=useState<Api|null>(null), [token,setToken]=useState(''), [config,setConfig]=useState<Config|null>(null);
-  const [tools,setTools]=useState<Tool[]>([]), [sessions,setSessions]=useState<Inspection[]>([]), [templates,setTemplates]=useState<Template[]>([]), [plans,setPlans]=useState<StoredPlan[]>([]), [jobs,setJobs]=useState<Job[]>([]);
-  const [view,setView]=useState<View>('home'), [busy,setBusy]=useState(''), [error,setError]=useState(''), [notice,setNotice]=useState('');
-  const [session,setSession]=useState<Inspection|null>(null), [template,setTemplate]=useState<Template|null>(null), [preview,setPreview]=useState<Preview|null>(null), [plan,setPlan]=useState<StoredPlan|null>(null);
+  const [tools, setTools] = useState<Tool[]>([]), [jobs, setJobs] = useState<Job[]>([]);
+  const [view,setView]=useState<View>('sources'), [busy,setBusy]=useState(''), [error,setError]=useState(''), [notice,setNotice]=useState('');
+  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const [plan, setPlan] = useState<StoredPlan | null>(null);
+  const [sourcesChanged, setSourcesChanged] = useState(false);
+  const [selection, setSelection] = useState<{ key: string; referenceKey: string; result: WorkspaceSelection | null; error?: string } | null>(null);
+  const settingsFile = useRef<HTMLInputElement>(null);
+  const editVersion = useRef(0);
   const [name,setName]=useState(''), [kind,setKind]=useState<Kind>('series'), [paths,setPaths]=useState(''), [matchOptions,setMatchOptions]=useState('');
   const [acqMode,setAcqMode]=useState<'archive'|'url'>('archive'), [acqSource,setAcqSource]=useState(''), [workspace,setWorkspace]=useState(''), [filename,setFilename]=useState(''), [networkConsent,setNetworkConsent]=useState(false);
   const [extractDownload, setExtractDownload] = useState(false);
   const [acquisitionJobs, setAcquisitionJobs] = useState<AcquisitionJob[]>([]);
   const [stagedSources, setStagedSources] = useState<SourceGroup[]>([]);
   const [naming, setNaming] = useState<OutputNaming | null>(null);
-  const [groupIndex,setGroupIndex]=useState(0), [choices,setChoices]=useState<Record<string,Choice>>({}), [templateName,setTemplateName]=useState('Reference tracks'), [importTemplate,setImportTemplate]=useState('');
+  const [groupIndex,setGroupIndex]=useState(0), [choices,setChoices]=useState<Record<string,Choice>>({});
   const [overrides, setOverrides] = useState<EpisodeOverride[]>([]);
   const [seasonPolicies, setSeasonPolicies] = useState<SeasonPolicy[]>([]);
   const [outputDir,setOutputDir]=useState(''), [pattern,setPattern]=useState(''), [metaTitle,setMetaTitle]=useState(''), [year,setYear]=useState(''), [metadata,setMetadata]=useState<Metadata|null>(null), [attachments,setAttachments]=useState('');
@@ -59,12 +64,11 @@ export function App() {
   const [browser, setBrowser] = useState<'sources' | 'destination' | null>(null);
   const [recursive, setRecursive] = useState(true);
   const [sourceLabel, setSourceLabel] = useState('Local media');
-  const [draft, setDraft] = useState<SessionDraft | null>(null);
-  const [drafts, setDrafts] = useState<SessionDraft[]>([]);
-  const group:Group|undefined=session?.matches.groups[groupIndex];
+  const [revision, setRevision] = useState<WorkspaceRevision | null>(null);
+  const group:Group|undefined=inspection?.matches.groups[groupIndex];
   const activeJobs = [...jobs, ...acquisitionJobs].filter(job => job.state === 'queued' || job.state === 'running').length;
-  const matchIssues = session?.matches.issues.filter(issue => !['ambiguous_primary', 'missing_video'].includes(issue.code ?? '')) ?? [];
-  const issues = session ? [...matchIssues, ...session.warnings] : [];
+  const matchIssues = inspection?.matches.issues.filter(issue => !['ambiguous_primary', 'missing_video'].includes(issue.code ?? '')) ?? [];
+  const issues = inspection ? [...matchIssues, ...inspection.warnings] : [];
   const attachmentInput = useMemo(() => {
     try {
       return { value: parseJson(attachments, []), error: '' };
@@ -72,15 +76,47 @@ export function App() {
       return { value: [], error: 'Enter valid JSON for the external attachments.' };
     }
   }, [attachments]);
-  const selectedChoices=useMemo(()=>Object.values(choices),[choices]);
+  const selectedChoices = useMemo(() => Object.values(choices), [choices]);
+  const inputPaths = linePaths(paths);
+  const defaultName = basename((inputPaths[0] ?? stagedSources[0]?.paths[0] ?? '').replace(/[\\/]+$/, ''))
+    .replace(/\.(mkv|mka|mks|mp4|avi|mov|webm|srt|ass|aac|flac|mp3)$/i, '');
+  const batchName = name.trim() || defaultName || 'Untitled batch';
+  const referenceInput = inspection && !sourcesChanged && group && selectedChoices.some(choice => choice.kind !== 'attachment')
+    ? { inspection_id: inspection.session.id, reference: group.episode, choices: selectedChoices } : null;
+  const referenceKey = referenceInput ? JSON.stringify(referenceInput) : '';
+  const selectionInput = referenceInput ? { ...referenceInput, overrides, season_policies: seasonPolicies } : null;
+  const selectionKey = selectionInput ? JSON.stringify(selectionInput) : '';
+  const preview = selection?.key === selectionKey ? selection.result?.preview : null;
+  const rules = selection?.referenceKey === referenceKey ? selection.result?.rules : null;
+  const selectionError = selection?.key === selectionKey ? selection.error : null;
+
+  useEffect(() => {
+    if (!api || !selectionKey) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      api.request<WorkspaceSelection>('/api/workspace/selection', JSON.parse(selectionKey)).then(result => {
+        if (active) setSelection({ key: selectionKey, referenceKey, result });
+      }, reason => {
+        if (active) setSelection({ key: selectionKey, referenceKey, result: null,
+          error: reason instanceof Error ? reason.message : String(reason) });
+      });
+    }, 150);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [api, selectionKey, referenceKey]);
 
   async function action(label:string, fn:()=>Promise<void>) {
     setBusy(label);setError('');setNotice('');
     try {await fn();} catch(e) {setError(e instanceof Error?e.message:String(e));} finally{setBusy('');}
   }
-  async function refresh(client:Api) {
-    const [a,b,c,d,e,f,g]=await Promise.all([client.request<Inspection[]>('/api/sessions'),client.request<Template[]>('/api/templates'),client.request<StoredPlan[]>('/api/plans'),client.request<Job[]>('/api/jobs'),client.request<Tool[]>('/api/tools'),client.request<SessionDraft[]>('/api/drafts'),client.request<AcquisitionJob[]>('/api/acquisition-jobs')]);
-    setSessions(a);setTemplates(b);setPlans(c);setJobs(d);setTools(e);setDrafts(f);setAcquisitionJobs(g);
+  async function refresh(client: Api) {
+    const [currentJobs, currentTools, acquisitions] = await Promise.all([
+      client.request<Job[]>('/api/jobs'),
+      client.request<Tool[]>('/api/tools'),
+      client.request<AcquisitionJob[]>('/api/acquisition-jobs'),
+    ]);
+    setJobs(currentJobs);
+    setTools(currentTools);
+    setAcquisitionJobs(acquisitions);
   }
   useEffect(()=>{if(!api)return;let cancelled=false;
     const interval = setInterval(() => {
@@ -89,7 +125,11 @@ export function App() {
     }, 1600);
     return()=>{cancelled=true;clearInterval(interval);};
   },[api]);
-  function resetSelection() {setTemplate(null);setPreview(null);setPlan(null);setConfirmed(false);setOverrides([]);}
+  function resetSelection() {
+    setSelection(null);
+    setOverrides([]);
+    clearPlan();
+  }
   function initGroup(report:Inspection,index:number) {
     setGroupIndex(index);
     const g=report.matches.groups[index];const init:Record<string,Choice>={};
@@ -97,12 +137,16 @@ export function App() {
       if(!s.disposition.attached_pic&&(s.kind==='video'||s.kind==='audio'))init[trackKey(a.source.path,s.index)]=baseChoice(a.source.path,s);
     setChoices(init);
   }
-  function selectSession(report:Inspection, inputPaths = report.session.sources.map(source => source.path)) {
-    setSession(report);resetSelection();setSeasonPolicies([]);initGroup(report,0);setName(report.session.name);setKind(report.session.kind);
-    setPaths(inputPaths.join('\n'));setMetaTitle(report.session.name);setMetadata(null);setYear('');
-    setTemplateName(report.session.name+' tracks');
+  function clearPlan() {
+    editVersion.current += 1;
+    setPlan(null);
+    setConfirmed(false);
   }
-  const clearPlan=()=>{setPlan(null);setConfirmed(false);};
+
+  function changeSources() {
+    setSourcesChanged(true);
+    clearPlan();
+  }
 
   function navigate(workspace: View) {
     setView(workspace);
@@ -112,7 +156,7 @@ export function App() {
 
   function addPaths(selected: string[]) {
     setPaths(previous => [...new Set([...linePaths(previous), ...selected])].join('\n'));
-    clearPlan();
+    changeSources();
   }
 
   function setDestination(path: string) {
@@ -120,100 +164,125 @@ export function App() {
     clearPlan();
   }
 
+  function newSettings() {
+    setRevision(null);
+    setInspection(null);
+    setSourcesChanged(false);
+    resetSelection();
+    setChoices({});
+    setGroupIndex(0);
+    setSeasonPolicies([]);
+    setPaths('');
+    setName('');
+    setKind('series');
+    setMatchOptions('');
+    setMetaTitle('');
+    setMetadata(null);
+    setYear('');
+    setOutputDir('');
+    setPattern('');
+    setNaming(null);
+    setAttachments('');
+    setSourceLabel('Local media');
+    setRecursive(true);
+    setStagedSources([]);
+    setBrowser(null);
+    setAcqMode('archive');
+    setAcqSource('');
+    setFilename('');
+    setNetworkConsent(false);
+    setExtractDownload(false);
+    navigate('sources');
+  }
+
   function disconnect() {
+    newSettings();
     setApi(null);
     setConfig(null);
-    setSession(null);
     setJobs([]);
-    setSessions([]);
-    setTemplates([]);
-    setPlans([]);
-    setDraft(null);
-    setDrafts([]);
     setAcquisitionJobs([]);
-    setStagedSources([]);
-    setView('home');
-    resetSelection();
-    setError('');
   }
 
-  function sessionMetadata(): Metadata | null {
-    return !metaTitle.trim() && !name.trim() ? null : {
-      ...metadata, title: { ...metadata?.title, title: metaTitle || name, year: year ? Number(year) : null },
-    };
+  function currentMetadata(): Metadata | null {
+    if (!metaTitle.trim() && !metadata && !year) return null;
+    return { ...metadata, title: { ...metadata?.title, title: metaTitle.trim() || batchName, year: year ? Number(year) : null } };
   }
 
-  function draftSettings(): DraftSettings {
+  function currentSettings(): WorkspaceSettings {
     if (attachmentInput.error && naming?.mode !== 'standalone') throw new Error(attachmentInput.error);
-    const savedAttachments = attachmentInput.error ? draft?.settings.attachments ?? [] : attachmentInput.value;
-    const inputPaths = linePaths(paths);
-    const primary = draft?.settings.sources.find(source => source.origin === 'local');
-    const sources = inputPaths.length ? [{ ...primary, label: sourceLabel, paths: inputPaths,
-      recursive, origin: 'local' as const, excluded: primary?.excluded ?? [] }, ...stagedSources] : stagedSources;
+    const savedAttachments = attachmentInput.error ? revision?.settings.attachments ?? [] : attachmentInput.value;
+    const local = revision?.settings.sources.find(source => source.origin === 'local');
+    const sources = inputPaths.length ? [{ ...local, label: sourceLabel, paths: inputPaths,
+      recursive, origin: 'local' as const, excluded: local?.excluded ?? [] }, ...stagedSources] : stagedSources;
     return {
-      name, kind, sources, inspection_id: session?.session.id ?? null, template_id: template?.id ?? null,
-      reference: kind === 'series' ? group?.episode ?? null : null, choices: selectedChoices,
-      match_options: parseJson(matchOptions, {}), overrides, season_policies: seasonPolicies,
-      metadata: sessionMetadata(), naming, destination: outputDir.trim() || null, pattern: pattern || null,
+      name: batchName, kind, sources,
+      reference: !sourcesChanged && kind === 'series' ? group?.episode ?? null : null,
+      choices: !sourcesChanged ? selectedChoices : [],
+      match_options: parseJson(matchOptions, {}), overrides: !sourcesChanged ? overrides : [],
+      season_policies: seasonPolicies,
+      metadata: currentMetadata(), naming, destination: outputDir.trim() || null, pattern: pattern || null,
       attachments: savedAttachments,
     };
   }
 
-  async function persistDraft(client: Api) {
-    const settings = draftSettings();
-    const saved = draft
-      ? await client.request<SessionDraft>(`/api/drafts/${draft.id}/revise`, { revision: draft.revision, settings })
-      : await client.request<SessionDraft>('/api/drafts', settings);
-    if (!saved.settings.inspection_id && session) {
-      setSession(null);
-      resetSelection();
-      setChoices({});
-    }
-    setDraft(saved);
-    setStagedSources(saved.settings.sources.filter(source => source.origin !== 'local'));
+  async function saveRevision(client: Api) {
+    const settings = { ...currentSettings(), inspection_id: sourcesChanged ? null : inspection?.session.id ?? null };
+    const saved = revision
+      ? await client.request<WorkspaceRevision>(`/api/drafts/${revision.id}/revise`, { revision: revision.revision, settings })
+      : await client.request<WorkspaceRevision>('/api/drafts', settings);
+    setRevision(saved);
+    setStagedSources(otherSources(saved.settings.sources));
     return saved;
   }
 
-  async function saveDraft() {
-    if (!api || !name.trim()) return;
-    await action('Saving session', async () => {
-      await persistDraft(api);
-      await refresh(api);
-      setNotice('Session saved.');
-    });
+  function otherSources(sources: SourceGroup[]) {
+    const local = sources.find(source => source.origin === 'local');
+    return sources.filter(source => source !== local);
   }
 
-  async function openDraft(identifier: string) {
+  function exportSettings() {
+    setError('');
+    try {
+      const document: WorkspaceDocument = {
+        format: 'batchmuxer-settings',
+        settings: { ...currentSettings(), schema_version: 1 },
+      };
+      exportJson(document, 'batchmuxer-settings.json');
+      setNotice('Settings exported.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  async function importSettings(file: File) {
     if (!api) return;
-    await action('Opening session', async () => {
-      const current = await api.request<SessionDraft>(`/api/drafts/${identifier}`);
-      const settings = current.settings;
-      const source = settings.sources.find(group => group.origin === 'local');
-      if (settings.inspection_id) {
-        const inspection = await api.request<Inspection>(`/api/sessions/${settings.inspection_id}`);
-        selectSession(inspection, source?.paths ?? []);
-        const index = inspection.matches.groups.findIndex(item => episodeLabel(item.episode) === episodeLabel(settings.reference));
-        if (index >= 0) initGroup(inspection, index);
-        setChoices(Object.fromEntries(settings.choices.map(choice => [trackKey(choice.source_path, choice.stream_index), choice])));
-      } else {
-        setSession(null);
-        resetSelection();
-        setChoices({});
-      }
-      setDraft(current);
+    await action('Importing settings', async () => {
+      let document: unknown;
+      try { document = JSON.parse(await file.text()); }
+      catch { throw new Error('Choose a BatchMuxer settings JSON file.'); }
+      const restored = await api.request<{ draft: WorkspaceRevision; inspection: Inspection | null }>(
+        '/api/workspace/import', document);
+      const settings = restored.draft.settings;
+      const local = settings.sources.find(source => source.origin === 'local');
+      const report = restored.inspection;
+      resetSelection();
+      setRevision(restored.draft);
+      setInspection(report);
+      setSourcesChanged(false);
+      const referenceIndex = report?.matches.groups.findIndex(item => episodeLabel(item.episode) === episodeLabel(settings.reference)) ?? -1;
+      setGroupIndex(Math.max(0, referenceIndex));
+      setChoices(Object.fromEntries(settings.choices.map(choice => [trackKey(choice.source_path, choice.stream_index), choice])));
       setName(settings.name);
       setKind(settings.kind);
-      setPaths(source?.paths.join('\n') ?? '');
-      setRecursive(source?.recursive ?? true);
-      setSourceLabel(source?.label ?? 'Local media');
-      setStagedSources(settings.sources.filter(group => group.origin !== 'local'));
+      setPaths(local?.paths.join('\n') ?? '');
+      setRecursive(local?.recursive ?? true);
+      setSourceLabel(local?.label ?? 'Local media');
+      setStagedSources(otherSources(settings.sources));
       setMatchOptions(JSON.stringify(settings.match_options));
-      const savedTemplate = templates.find(item => item.id === settings.template_id) ?? null;
-      setTemplate(savedTemplate);
       setOverrides(settings.overrides);
       setSeasonPolicies(settings.season_policies ?? []);
       setMetadata(settings.metadata);
-      setMetaTitle(settings.metadata?.title.title ?? settings.name);
+      setMetaTitle(settings.metadata?.title.title ?? '');
       setYear(settings.metadata?.title.year?.toString() ?? '');
       setOutputDir(settings.destination ?? '');
       setPattern(currentFilenameTokens(settings.pattern ?? ''));
@@ -221,33 +290,33 @@ export function App() {
         directory_pattern: settings.naming.directory_pattern ? currentFilenameTokens(settings.naming.directory_pattern) : null,
       } : null);
       setAttachments(JSON.stringify(settings.attachments));
-      setView(settings.inspection_id ? 'matching' : 'sources');
-      if (settings.inspection_id && savedTemplate) {
-        setPreview(await api.request<Preview>('/api/preview', {
-          session_id: settings.inspection_id, template_id: savedTemplate.id, overrides: settings.overrides, season_policies: settings.season_policies ?? [],
-        }));
-      }
+      setView(report ? (report.matches.issues.length || report.warnings.length ? 'matching' : 'tracks') : 'sources');
+      setNotice(!report && settings.sources.length ? 'Settings imported. Check the source paths and inspect again.' : 'Settings imported.');
     });
   }
   async function connect(e:FormEvent) {
     e.preventDefault();
     await action('Connecting',async()=>{const client=new Api(token.trim());const cfg=await client.request<Config>('/api/config');await refresh(client);setConfig(cfg);setApi(client);setToken('');setWorkspace(cfg.roots[0]||'');setOutputDir(cfg.roots[0]?cfg.roots[0].replace(/[\\/]$/,'')+(cfg.roots[0].includes('\\')?'\\':'/')+'outputs':'');setNotice('Connected to local service');});
   }
-  async function match(e:FormEvent) {e.preventDefault();if(!api)return;await action('Inspecting media',async()=>{
-    const saved = await persistDraft(api);
-    const { draft: inspected, inspection: result } = await api.request<{ draft: SessionDraft; inspection: Inspection }>(
-      `/api/drafts/${saved.id}/inspect`, { revision: saved.revision });
-    selectSession(result, linePaths(paths));
-    setDraft(inspected);
-    const seasons = new Set(result.matches.groups.map(group => group.episode?.season));
-    setSeasonPolicies((inspected.settings.season_policies ?? []).filter(policy => seasons.has(policy.season)));
-    setMetadata(inspected.settings.metadata);
-    setMetaTitle(inspected.settings.metadata?.title.title ?? result.session.name);
-    setYear(inspected.settings.metadata?.title.year?.toString() ?? '');
-    await refresh(api);
-    setView('matching');
-    setNotice(result.matches.issues.filter(issue => !['ambiguous_primary', 'missing_video'].includes(issue.code ?? '')).length || result.warnings.length?'Review the matching issues before selecting tracks.':'Sources matched. Review reference tracks next.');
-  });}
+  async function match(event: FormEvent) {
+    event.preventDefault();
+    if (!api) return;
+    await action('Inspecting media', async () => {
+      const saved = await saveRevision(api);
+      const { draft: inspected, inspection: report } = await api.request<{ draft: WorkspaceRevision; inspection: Inspection }>(
+        `/api/drafts/${saved.id}/inspect`, { revision: saved.revision });
+      setRevision(inspected);
+      setInspection(report);
+      setSourcesChanged(false);
+      resetSelection();
+      initGroup(report, 0);
+      const seasons = new Set(report.matches.groups.map(item => item.episode?.season));
+      setSeasonPolicies((inspected.settings.season_policies ?? []).filter(policy => seasons.has(policy.season)));
+      const needsReview = report.matches.issues.length || report.warnings.length;
+      setView(needsReview ? 'matching' : 'tracks');
+      setNotice(needsReview ? 'Review the matching issues before selecting tracks.' : 'Sources matched.');
+    });
+  }
   async function acquire(event: FormEvent) {
     event.preventDefault();
     if (!api) return;
@@ -266,7 +335,7 @@ export function App() {
     setStagedSources(previous => previous.some(group => group.paths[0] === imported[0]) ? previous : [
       ...previous, { label: job.label, origin: job.kind, paths: imported, recursive: true, excluded: [] },
     ]);
-    clearPlan();
+    changeSources();
     setView('sources');
   }
 
@@ -287,7 +356,7 @@ export function App() {
     setChoices(previous => Object.fromEntries(Object.entries(previous).map(([key, choice]) => [
       key, keys.includes(key) ? { ...choice, ...patch } : choice,
     ])));
-    resetSelection();
+    clearPlan();
   }
 
   function reorderChoice(from: string, to: string) {
@@ -303,25 +372,33 @@ export function App() {
     resetSelection();
   }
   function toggleChoice(path:string,s:Stream) {const key=trackKey(path,s.index);setChoices(prev=>{const next={...prev};if(next[key])delete next[key];else next[key]=baseChoice(path,s);return next;});resetSelection();}
-  async function createTemplate() {if(!api||!session||!group)return;await action('Creating template',async()=>{
-    const value=await api.request<Template>('/api/templates',{session_id:session.session.id,name:templateName,reference:group.episode,choices:selectedChoices});setTemplate(value);setPreview(null);clearPlan();await refresh(api);setNotice('Reference template saved.');
-  });}
-  function useTemplate(value: Template | null) {
-    setTemplate(value);
-    setOverrides([]);
-    setPreview(null);
-    clearPlan();
+  async function buildPlan(event: FormEvent) {
+    event.preventDefault();
+    if (!api || !preview?.ready) return;
+    const version = editVersion.current;
+    await action('Preparing output review', async () => {
+      const saved = await saveRevision(api);
+      if (editVersion.current !== version) return;
+      const result = await api.request<StoredPlan>(`/api/drafts/${saved.id}/plan`, { revision: saved.revision });
+      if (editVersion.current !== version) return;
+      setPlan(result);
+      setConfirmed(false);
+      setView('review');
+    });
   }
 
-  async function loadTemplate() {if(!api)return;await action('Importing template',async()=>{const value=await api.request<Template>('/api/templates/import',parseJson(importTemplate,{}));useTemplate(value);await refresh(api);setNotice('Template imported.');});}
-  function previewPayload() {if(!session||!template)throw new Error('Select a session and template first');return {session_id:session.session.id,template_id:template.id,overrides,season_policies:seasonPolicies};}
-  async function resolvePreview() {if(!api)return;await action('Resolving selection',async()=>{const value=await api.request<Preview>('/api/preview',previewPayload());setPreview(value);clearPlan();setNotice(value.ready?'All groups resolved. Review the output plan next.':'Resolve the reported track or match issues.');});}
-  async function buildPlan(e:FormEvent) {e.preventDefault();if(!api)return;await action('Building plan',async()=>{
-    const saved = await persistDraft(api);
-    const result = await api.request<StoredPlan>(`/api/drafts/${saved.id}/plan`, { revision: saved.revision });
-    setPlan(result);setConfirmed(false);await refresh(api);setView('review');setNotice('Immutable plan created. Review it before approval.');
-  });}
-  async function approve() {if(!api||!plan)return;await action('Approving plan',async()=>{const result=await api.request<StoredPlan>(`/api/plans/${plan.plan.id}/approve`,{digest:plan.digest,approved_by:approver,confirm:confirmed});setPlan(result);await refresh(api);setNotice('Exact plan approved.');});}
+  async function approve() {
+    if (!api || !plan) return;
+    const version = editVersion.current;
+    await action('Approving output review', async () => {
+      const result = await api.request<StoredPlan>(`/api/plans/${plan.plan.id}/approve`, {
+        digest: plan.digest, approved_by: approver, confirm: confirmed,
+      });
+      if (editVersion.current !== version) return;
+      setPlan(result);
+      setNotice('Exact plan approved.');
+    });
+  }
   async function enqueue() {if(!api||!plan)return;await action('Queueing jobs',async()=>{await api.request<Job[]>(`/api/plans/${plan.plan.id}/enqueue`,{});await refresh(api);setView('queue');setNotice('Approved jobs submitted to queue.');});}
   async function cancelJob(id:string) {if(!api)return;await action('Requesting cancellation',async()=>{await api.request(`/api/jobs/${id}/cancel`,{});setJobs(await api.request<Job[]>('/api/jobs'));});}
   async function showLog(job:Job) {if(!api)return;await action('Loading log',async()=>{const result=await api.request<{text:string}>(`/api/jobs/${job.id}/log`);setLog({title:basename(job.output_path),text:result.text||'(No process log is available for this job.)'});});}
@@ -330,76 +407,38 @@ export function App() {
 
   return <WorkspaceFrame
     view={view} onNavigate={navigate} onRefresh={() => action('Refreshing', () => refresh(api))}
-    onDisconnect={disconnect} onSave={saveDraft} canSave={!!name.trim() && !busy}
-    sessionName={draft?.settings.name ?? session?.session.name} destination={outputDir}
+    onDisconnect={disconnect} onNew={newSettings} onImport={() => settingsFile.current?.click()}
+    onExport={exportSettings}
+    busy={!!busy} batchName={inputPaths.length || name.trim() || stagedSources.length ? batchName : undefined} destination={outputDir}
     onDestination={setDestination} onReview={() => navigate(plan ? 'review' : 'output')}
     onBrowse={() => { navigate('sources'); setBrowser('sources'); }} onBrowseDestination={() => setBrowser('destination')}
-    readiness={issues.length ? 'Matching needs review' : plan?.approval ? 'Plan approved' : plan ? 'Ready for approval' : session ? 'Session open' : 'No session'}
-    warnings={issues.length} episodeCount={session?.session.kind === 'series' ? session.matches.groups.length : null}
-    sourceCount={session?.session.sources.length ?? 0} activeJobs={activeJobs}
+    readiness={issues.length ? 'Matching needs review' : plan?.approval ? 'Plan approved' : plan ? 'Ready for approval' : sourcesChanged ? 'Sources need inspection' : inspection ? 'Sources inspected' : 'Add sources'}
+    warnings={issues.length} episodeCount={inspection?.session.kind === 'series' ? inspection.matches.groups.length : null}
+    sourceCount={inspection?.session.sources.length ?? 0} activeJobs={activeJobs}
   >
       {busy && <div className="loading" role="status">{busy}…</div>}
       {error && <div className="error" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification">×</button></div>}
-      {view === 'home' && <>
-        <div className="row-actions"><button type="button" className="primary" onClick={() => {
-          setSession(null);
-          setDraft(null);
-          resetSelection();
-          setSeasonPolicies([]);
-          setPaths('');
-          setName('');
-          setMatchOptions('');
-          setMetaTitle('');
-          setMetadata(null);
-          setYear('');
-          setPattern('');
-          setNaming(null);
-          setAttachments('');
-          setSourceLabel('Local media');
-          setRecursive(true);
-          setStagedSources([]);
-          setView('sources');
-        }}>New session</button></div>
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th>Session</th><th>Mode</th><th>Sources</th><th>Output groups</th><th>Status</th></tr></thead>
-            <tbody>{drafts.map(item => <tr key={item.id}>
-              <td><button className="link-button" type="button" onClick={() => openDraft(item.id)}>{item.settings.name}</button></td>
-              <td>{item.settings.kind}</td><td>{item.settings.sources.length} groups</td><td>—</td>
-              <td>{item.settings.inspection_id ? 'Inspected' : 'Draft'}</td>
-            </tr>)}{sessions.filter(item => !drafts.some(value => value.settings.inspection_id === item.session.id)).map(item => <tr key={item.session.id}>
-              <td><button className="link-button" type="button" onClick={() => {
-                if (session?.session.id !== item.session.id) {
-                  setDraft(null);
-                  setStagedSources([]);
-                  selectSession(item);
-                }
-                navigate('matching');
-              }}>{item.session.name}</button></td>
-              <td>{item.session.kind}</td><td>{item.session.sources.length}</td><td>{item.matches.groups.length}</td>
-              <td>{item.matches.issues.length || item.warnings.length ? 'Needs review' : 'Matched'}</td>
-            </tr>)}</tbody>
-          </table>
-          {!sessions.length && !drafts.length && <p className="empty">No sessions yet</p>}
-        </div>
-        <details className="tool-details"><summary>Media tools</summary>
-          <ul>{tools.map(tool => <li key={tool.name}>{tool.name} · {tool.available ? 'Available' : 'Missing'}</li>)}</ul>
-        </details>
-      </>}
+      <input hidden type="file" accept=".json,application/json" ref={settingsFile} aria-label="Settings file"
+        onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file) void importSettings(file);
+        }} />
       {view === 'sources' && <><div className="columns source-workspace">
         <Panel title="Local files and directories">
           <form className="form" onSubmit={match}>
-            <Field label="Session name"><input value={name} onChange={event => setName(event.target.value)} required /></Field>
-            <Field label="Source label"><input value={sourceLabel} onChange={event => setSourceLabel(event.target.value)} required /></Field>
-            <div className="segments" role="group" aria-label="Session mode">
+            <Field label="Batch title"><input value={name} placeholder={defaultName || 'Use source name'}
+              onChange={event => { setName(event.target.value); changeSources(); }} /></Field>
+            <Field label="Source label"><input value={sourceLabel} onChange={event => { setSourceLabel(event.target.value); changeSources(); }} required /></Field>
+            <div className="segments" role="group" aria-label="Batch mode">
               {(['movie', 'series'] as Kind[]).map(mode => <button key={mode} type="button" aria-pressed={kind === mode}
-                onClick={() => setKind(mode)}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}
+                onClick={() => { if (mode !== kind) { setKind(mode); changeSources(); } }}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}
             </div>
             <Field label="Media paths" hint="Enter one file or directory path per line.">
-              <textarea rows={6} value={paths} onChange={event => { setPaths(event.target.value); clearPlan(); }} />
+              <textarea rows={6} value={paths} onChange={event => { setPaths(event.target.value); changeSources(); }} />
             </Field>
-            <label className="check-row"><input type="checkbox" checked={recursive} onChange={event => setRecursive(event.target.checked)} /> Scan subdirectories</label>
+            <label className="check-row"><input type="checkbox" checked={recursive} onChange={event => { setRecursive(event.target.checked); changeSources(); }} /> Scan subdirectories</label>
             <div className="row-actions">
               <button type="button" onClick={() => setBrowser('sources')}>Browse files or directories</button>
               <button className="primary" disabled={!!busy || (!linePaths(paths).length && !stagedSources.length)}>Inspect &amp; match</button>
@@ -410,10 +449,10 @@ export function App() {
               <tbody>{stagedSources.map((group, index) => <tr key={group.id ?? group.paths[0]}>
                 <td><input aria-label={`Label for ${group.label}`} value={group.label} onChange={event => {
                   setStagedSources(previous => previous.map((item, position) => position === index ? { ...item, label: event.target.value } : item));
-                  clearPlan();
+                  changeSources();
                 }} /></td>
                 <td>{group.origin}</td><td title={group.paths.join('\n')}>{group.paths.length}</td>
-                <td><button type="button" onClick={() => { setStagedSources(previous => previous.filter((_, position) => position !== index)); clearPlan(); }}>Remove source group</button></td>
+                <td><button type="button" onClick={() => { setStagedSources(previous => previous.filter((_, position) => position !== index)); changeSources(); }}>Remove source group</button></td>
               </tr>)}</tbody>
             </table>
           </div>}
@@ -447,17 +486,21 @@ export function App() {
             </button></div>
           </form>
         </Panel>
-      </div><AcquisitionJobs jobs={acquisitionJobs} onUse={useAcquisition} onExtract={extractArchive} onCancel={cancelAcquisition} /></>}
-      {view === 'matching' && (session ? <>
+      </div>
+        <details className="tool-details"><summary>Media tools</summary>
+          <ul>{tools.map(tool => <li key={tool.name}>{tool.name} · {tool.available ? 'Available' : 'Missing'}</li>)}</ul>
+        </details>
+        <AcquisitionJobs jobs={acquisitionJobs} onUse={useAcquisition} onExtract={extractArchive} onCancel={cancelAcquisition} /></>}
+      {view === 'matching' && (inspection ? <>
         <div className="row-actions">
           <button type="button" onClick={() => navigate('sources')}>Edit sources</button>
           <button type="button" className="primary" onClick={() => navigate('tracks')}>Select tracks</button>
         </div>
         <Issues issues={issues} />
         <div className="table-wrap"><table>
-          <thead><tr><th>{session.session.kind === 'series' ? 'Episode' : 'Movie'}</th><th>Source files</th><th>Assets</th><th>Status</th></tr></thead>
-          <tbody>{session.matches.groups.map(group => <tr key={episodeLabel(group.episode)}>
-            <td>{group.episode ? episodeLabel(group.episode) : session.session.name}</td>
+          <thead><tr><th>{inspection.session.kind === 'series' ? 'Episode' : 'Movie'}</th><th>Source files</th><th>Assets</th><th>Status</th></tr></thead>
+          <tbody>{inspection.matches.groups.map(group => <tr key={episodeLabel(group.episode)}>
+            <td>{group.episode ? episodeLabel(group.episode) : inspection.session.name}</td>
             <td>{group.assets.map(asset => <div key={asset.source.path} title={asset.source.path}>{basename(asset.source.path)}</div>)}</td>
             <td>{group.assets.length}</td><td>{group.assets.length ? 'Matched' : 'Review'}</td>
           </tr>)}</tbody>
@@ -465,16 +508,18 @@ export function App() {
         <details className="tool-details">
           <summary>Advanced match options</summary>
           <form className="form" onSubmit={match}>
-            <Field label="Import match options (JSON)"><textarea rows={4} value={matchOptions} onChange={event => setMatchOptions(event.target.value)} /></Field>
+            <Field label="Import match options (JSON)"><textarea rows={4} value={matchOptions} onChange={event => { setMatchOptions(event.target.value); changeSources(); }} /></Field>
             <button disabled={!!busy}>Reinspect sources</button>
           </form>
         </details>
       </> : <p className="empty">Add files or directories in Sources to begin matching.</p>)}
-      {view==='tracks'&&(!session?<Panel title="Choose a session"><Empty title="No active session" body="Create or open a session from Home / Sessions."/><button className="primary" onClick={()=>setView('sources')}>Go to sources</button></Panel>:<>
-        <div className="context-bar"><span className="muted">Active session</span><strong>{session.session.name}</strong><Badge>{session.session.kind}</Badge><button className="link-button" onClick={()=>setView('sources')}>Change</button></div>
+      {view === 'tracks' && (!inspection || sourcesChanged ? <Panel title="Inspect sources">
+        <Empty title="Track list unavailable" body="Inspect the current sources to select tracks." />
+        <button className="primary" onClick={() => setView('sources')}>Go to sources</button>
+      </Panel> : <>
         <Issues issues={issues}/>
-        <TrackWorkspace key={session.session.id} inspection={session} reference={groupIndex} choices={choices} preview={preview}
-          onReference={index => { initGroup(session, index); resetSelection(); }} onToggle={toggleChoice}
+        <TrackWorkspace key={inspection.session.id} inspection={inspection} reference={groupIndex} choices={choices} preview={preview ?? null}
+          onReference={index => { initGroup(inspection, index); resetSelection(); }} onToggle={toggleChoice}
           onEdit={updateChoices} onReorder={reorderChoice} onUseOnly={tracks => {
             setChoices(previous => Object.fromEntries(tracks.map(({ path, track }) => {
               const key = trackKey(path, track.index);
@@ -482,37 +527,15 @@ export function App() {
             })));
             resetSelection();
           }} />
-        <div className="inline-form">
-          <Field label="Template name"><input value={templateName} onChange={event => setTemplateName(event.target.value)} /></Field>
-          <button className="primary" disabled={!!busy || !group || !selectedChoices.some(choice => choice.kind !== 'attachment') || !templateName.trim()}
-            onClick={createTemplate}>Save reference template</button>
-        </div>
-        <Panel title="Template and episode overrides">
+        {inspection.session.kind === 'series' && <Panel title="Batch track matching">
           <div className="form">
-            <Field label="Saved template"><select value={template?.id ?? ''}
-              onChange={event => useTemplate(templates.find(item => item.id === event.target.value) ?? null)}>
-              <option value="">Select a template</option>
-              {templates.filter(item => item.template.kind === session.session.kind).map(item =>
-                <option key={item.id} value={item.id}>{item.template.name}</option>)}
-            </select></Field>
-            {template && <div className="row-actions">
-              <Badge tone="green">{template.template.rules.length} rules</Badge>
-              <button onClick={() => exportJson(template.template, 'template.json')}>Export template</button>
-            </div>}
-            <details><summary>Import template JSON</summary>
-              <Field label="Template JSON"><textarea value={importTemplate} onChange={event => setImportTemplate(event.target.value)} rows={5} /></Field>
-              <button disabled={!!busy || !importTemplate.trim()} onClick={loadTemplate}>Import</button>
-            </details>
-            {session.session.kind === 'series' && <SeasonPolicies inspection={session}
-              policies={seasonPolicies} sources={draft?.settings.sources ?? stagedSources}
-              onChange={value => { setSeasonPolicies(value); setPreview(null); clearPlan(); }} />}
-            {template && <EpisodeOverrides key={template.id} inspection={session} rules={template.template.rules}
-              overrides={overrides} preview={preview} onChange={value => {
-                setOverrides(value); setPreview(null); clearPlan();
-              }} />}
-            <button className="primary" disabled={!!busy || !template} onClick={resolvePreview}>Resolve batch selection</button>
+            <SeasonPolicies inspection={inspection} policies={seasonPolicies} sources={revision?.settings.sources ?? stagedSources}
+              onChange={value => { setSeasonPolicies(value); clearPlan(); }} />
+            {rules && <EpisodeOverrides inspection={inspection} rules={rules} overrides={overrides}
+              preview={preview ?? null} onChange={value => { setOverrides(value); clearPlan(); }} />}
           </div>
-        </Panel>
+        </Panel>}
+        {selectionError && <p className="error" role="alert">{selectionError}</p>}
         {preview && <Panel title="Selection preview"
           action={<Badge tone={preview.ready ? 'green' : 'amber'}>{preview.ready ? 'Ready to plan' : 'Review required'}</Badge>}>
           <Issues issues={[...preview.match_issues, ...preview.inspection_warnings, ...preview.issues,
@@ -538,24 +561,23 @@ export function App() {
           </div>
         </Panel>}
       </>)}
-      {view === 'metadata' && (session ? <MetadataWorkspace api={api} inspection={session} metadata={metadata}
-        title={metaTitle} year={year} network={config.allow_network}
+      {view === 'metadata' && (inspection ? <MetadataWorkspace api={api} inspection={inspection} metadata={metadata}
+        title={metaTitle || batchName} year={year} network={config.allow_network}
         onTitle={value => { setMetaTitle(value); clearPlan(); }} onYear={value => { setYear(value); clearPlan(); }}
-        onMetadata={value => { setMetadata(value); clearPlan(); }} /> : <p className="empty">Open a session to edit metadata.</p>)}
-      {view === 'output' && (session && template ? <OutputWorkspace api={api}
-        request={preview?.ready && outputDir.trim() && (naming?.mode === 'standalone' || !attachmentInput.error) ? JSON.stringify({ ...previewPayload(), output_dir: outputDir,
-          pattern: pattern || null, metadata: sessionMetadata(), naming, attachments: naming?.mode === 'standalone' ? [] : attachmentInput.value }) : null}
-        series={session.session.kind === 'series'} pattern={pattern} naming={naming ?? { directory_pattern: null, separator: null }}
+        onMetadata={value => { setMetadata(value); clearPlan(); }} /> : <p className="empty">Inspect sources to edit metadata.</p>)}
+      {view === 'output' && (inspection && !sourcesChanged ? <OutputWorkspace api={api}
+        request={preview?.ready && outputDir.trim() && (naming?.mode === 'standalone' || !attachmentInput.error) ? JSON.stringify({ ...selectionInput, output_dir: outputDir.trim(),
+          pattern: pattern || null, metadata: currentMetadata(), naming, attachments: naming?.mode === 'standalone' ? [] : attachmentInput.value }) : null}
+        series={inspection.session.kind === 'series'} pattern={pattern} naming={naming ?? { directory_pattern: null, separator: null }}
         busy={!!busy} onChange={(value, options) => { setPattern(value); setNaming(options); clearPlan(); }}
         onReview={buildPlan} onMetadata={() => navigate('metadata')}>
         {attachmentInput.error && <p className="error" role="alert">{attachmentInput.error}</p>}
         <details><summary>Import external attachments (JSON)</summary>
           <Field label="External attachments"><textarea rows={3} value={attachments} onChange={event => { setAttachments(event.target.value); clearPlan(); }} /></Field>
         </details>
-      </OutputWorkspace> : <p className="empty">Resolve a session’s track selection before generating an output plan.</p>)}
+      </OutputWorkspace> : <p className="empty">Inspect the current sources before configuring output.</p>)}
       {view === 'review' && <>
-        {plans.length>0&&<Panel title="Saved plans"><Field label="Select a stored plan"><select value={plan?.plan.id||''} onChange={e=>{setPlan(plans.find(p=>p.plan.id===e.target.value)||null);setConfirmed(false);}}><option value="">Choose plan</option>{plans.map(p=><option value={p.plan.id} key={p.plan.id}>{basename(p.plan.jobs[0].output_path)} · {p.plan.jobs.length} job(s) · {p.approval?'Approved':'Draft'}</option>)}</select></Field></Panel>}
-        {!plan && <p className="empty">Generate a plan in Output or select a saved plan to review.</p>}
+        {!plan && <p className="empty">Choose Review outputs in Output to inspect the exact files before processing.</p>}
         {plan && <ReviewPlan stored={plan} busy={!!busy} approver={approver} confirmed={confirmed}
           onApprover={setApprover} onConfirm={setConfirmed} onApprove={approve} onEnqueue={enqueue} />}
       </>}

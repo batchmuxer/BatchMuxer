@@ -35,7 +35,6 @@ export type EpisodeOverride = {
   rules: {rule_id: string; replacement: Choice | null}[];
   additional_tracks: Choice[];
 };
-export type Template = {id: string; template: {name: string; kind: Kind; reference_episode: Episode|null; rules: TrackRule[]; schema_version: number}; created_at: string};
 export type SeasonPolicy = {
   season: number;
   action: 'ask' | 'prefer_source' | 'first' | 'omit';
@@ -78,12 +77,10 @@ export type SourceGroup = {
   recursive: boolean;
   excluded: string[];
 };
-export type DraftSettings = {
+export type WorkspaceSettings = {
   name: string;
   kind: Kind;
   sources: SourceGroup[];
-  inspection_id: string | null;
-  template_id: string | null;
   reference: Episode | null;
   choices: Choice[];
   match_options: unknown;
@@ -95,7 +92,13 @@ export type DraftSettings = {
   naming: OutputNaming | null;
   attachments: unknown;
 };
-export type SessionDraft = { id: string; revision: number; settings: DraftSettings; updated_at: string };
+export type WorkspaceDocument = { format: 'batchmuxer-settings'; settings: WorkspaceSettings & { schema_version: 1 } };
+export type WorkspaceSelection = { preview: Preview; rules: TrackRule[] };
+export type WorkspaceRevision = {
+  id: string;
+  revision: number;
+  settings: WorkspaceSettings & { inspection_id: string | null };
+};
 export type OutputNaming = { directory_pattern: string | null; separator: '.' | '_' | '-' | ' ' | null; mode?: 'matroska' | 'standalone'; standalone_tracks?: 'both' | 'audio' | 'subtitle' };
 export const episodeLabel = (ep: Episode|null) => ep ? `S${String(ep.season).padStart(2,'0')}E${String(ep.episode).padStart(2,'0')}` : 'Movie';
 export const episodeKey = (episode: Episode | null) => episode ? `${episode.season}:${episode.episode}` : 'movie';

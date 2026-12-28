@@ -108,7 +108,7 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
           </select></label>
           <button type="button" onClick={useMovieSource}>Use existing media metadata</button>
         </div>}
-        <MatroskaMetadata scope="Session" value={current.title}
+        <MatroskaMetadata scope="Batch" value={current.title}
           onChange={value => onMetadata({ ...current, title: { ...current.title, ...value } })} />
       </div>
     </section>

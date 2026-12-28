@@ -63,7 +63,7 @@ export function ReviewPlan({ stored, busy, approver, confirmed, onApprover, onCo
         {job.attachments.map(item => <div key={item.name}>{item.name} · {item.mime_type} · {item.source.path}</div>)}
       </div>}
     </details>)}
-    <div className="row-actions plan-meta"><button type="button" onClick={() => exportJson(plan, 'mux-plan.json')}>Export plan</button></div>
+    <div className="row-actions plan-meta"><button type="button" onClick={() => exportJson(plan, 'mux-plan.json')}>Download output review</button></div>
     {approval ? <div className="approval-box">
       <span className="badge green">Approved by {approval.approved_by}</span>
       <button type="button" className="primary" disabled={busy} onClick={onEnqueue}>Enqueue approved jobs</button>
