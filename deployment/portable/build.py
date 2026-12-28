@@ -1,0 +1,196 @@
+"""Build a relocatable Ubuntu tarball from this checkout's installed environment.
+
+Run with the workspace virtualenv Python. All inputs come from disk.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import tomllib
+from importlib.metadata import distribution
+from pathlib import Path
+
+from packaging.requirements import Requirement
+
+REPO = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+LOADER = "ld-linux-x86-64.so.2"
+
+
+def command(*args: str, cwd: Path = REPO) -> str:
+    return subprocess.check_output(args, cwd=cwd, text=True)
+
+
+def copy_python_packages(site: Path) -> list[Path]:
+    requirements = command("uv", "export", "--offline", "--locked", "--no-dev", "--all-packages",
+                           "--no-emit-workspace", "--no-hashes", "--format", "requirements-txt")
+    extensions = []
+    for line in requirements.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        requirement = Requirement(line)
+        if requirement.marker and not requirement.marker.evaluate():
+            continue
+        installed = distribution(requirement.name)
+        if installed.version not in requirement.specifier:
+            raise SystemExit(f"Installed {requirement.name} {installed.version} differs from the lockfile.")
+        for record in installed.files or ():
+            if ".." in record.parts or record.is_absolute() or record.suffix == ".pyc":
+                continue
+            source = installed.locate_file(record)
+            if not source.is_file():
+                raise SystemExit(f"Missing installed file for {requirement.name}: {record}")
+            target = site / record
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            if record.suffix == ".so":
+                extensions.append(source)
+    for package in ("core", "cli", "server"):
+        source = REPO / "packages" / f"mux-{package}" / "src" / f"mux_{package}"
+        shutil.copytree(source, site / source.name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    return extensions
+
+
+def collect_libraries(inputs: list[Path], destination: Path) -> set[Path]:
+    paths: dict[str, Path] = {}
+    for binary in inputs:
+        output = command("ldd", str(binary))
+        for line in output.splitlines():
+            if "=> not found" in line:
+                raise SystemExit(f"Missing library for {binary}: {line.strip()}")
+            match = re.match(r"\s*(?:(\S+)\s+=>\s+)?(/\S+)\s+\(", line)
+            if not match:
+                continue
+            name, location = match.groups()
+            source = Path(location).resolve(strict=True)
+            name = name or Path(location).name
+            if name in paths and paths[name] != source:
+                raise SystemExit(f"Incompatible libraries named {name}: {paths[name]} and {source}")
+            paths[name] = source
+    for name, source in paths.items():
+        shutil.copy2(source, destination / name)
+    if LOADER not in paths:
+        raise SystemExit("The Ubuntu dynamic loader could not be located.")
+    return set(paths.values())
+
+
+def write_script(path: Path, program: str) -> None:
+    path.write_text("#!/bin/sh\nset -eu\n" + program, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def notices(bundle: Path, binaries: list[Path], libraries: set[Path], sevenzip: Path) -> None:
+    folder = bundle / "licenses" / "ubuntu"
+    folder.mkdir(parents=True)
+    paths = sorted(str(path) for path in {*binaries, *libraries})
+    query = subprocess.run(["dpkg-query", "-S", *paths], capture_output=True, text=True, check=False)
+    packages = {line.split(": ", 1)[0].split(":", 1)[0] for line in query.stdout.splitlines() if ": " in line}
+    for name in sorted(packages | {"python3", "ffmpeg", "mkvtoolnix", "aria2", "libc6", "7zip"}):
+        copyright_file = Path("/usr/share/doc") / name / "copyright"
+        if name == "7zip" and not copyright_file.is_file():
+            copyright_file = sevenzip.parent.parent.parent / "share" / "doc" / "7zip" / "copyright"
+        if copyright_file.is_file():
+            shutil.copyfile(copyright_file, folder / name)
+    manifest = subprocess.run(["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\t${source:Package}\n", *sorted(packages)],
+                              capture_output=True, text=True, check=False)
+    (folder / "packages.tsv").write_text(
+        "Binary package\tVersion\tSource package\n" + manifest.stdout, encoding="utf-8")
+
+
+def build(bundle: Path, sevenzip: Path) -> None:
+    tools = {
+        name: Path(shutil.which(name) or "").resolve(strict=True)
+        for name in ("ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "aria2c")
+    }
+    tools["7z"] = sevenzip
+    if any(not path.is_file() for path in tools.values()):
+        raise SystemExit("Install the documented media tools before building the bundle.")
+    libexec, libraries = bundle / "libexec", bundle / "lib"
+    scripts, tool_scripts = bundle / "bin", bundle / "tools"
+    for directory in (libexec, libraries, scripts, tool_scripts):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    base_python = Path(sys._base_executable).resolve(strict=True)
+    stdlib = Path(sysconfig.get_path("stdlib"))
+    python_home = bundle / "python"
+    target_stdlib = python_home / "lib" / stdlib.name
+    shutil.copytree(stdlib, target_stdlib, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "site-packages", "dist-packages"))
+    site = target_stdlib / "site-packages"
+    site.mkdir()
+    binaries = [base_python, *tools.values()]
+    shutil.copy2(base_python, libexec / "python")
+    for name, source in tools.items():
+        shutil.copy2(source, libexec / name)
+    plugin = sevenzip.with_name("7z.so")
+    if plugin.is_file():
+        shutil.copy2(plugin, libexec / "7z.so")
+        binaries.append(plugin)
+    extensions = copy_python_packages(site)
+    dependencies = collect_libraries([*binaries, *stdlib.glob("lib-dynload/*.so"), *extensions], libraries)
+
+    script_root = 'root=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd)\n'
+    for name in tools:
+        write_script(tool_scripts / name, script_root +
+                     f'exec "$root/lib/{LOADER}" --inhibit-cache --library-path "$root/lib" '
+                     f'--argv0 "$root/libexec/{name}" "$root/libexec/{name}" "$@"\n')
+    write_script(scripts / "python", script_root +
+                 f'export PYTHONHOME="$root/python" PYTHONPATH="$root/python/lib/{stdlib.name}/site-packages"\n'
+                 'export PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1\n'
+                 'export PATH="$root/tools:$PATH"\n'
+                 'export SSL_CERT_FILE="${SSL_CERT_FILE:-$root/licenses/ca-certificates.crt}"\n'
+                 f'exec "$root/lib/{LOADER}" --inhibit-cache --library-path "$root/lib" '
+                 '--argv0 "$root/libexec/python" "$root/libexec/python" "$@"\n')
+    write_script(bundle / "BatchMuxer",
+                 'root=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)\n'
+                 'exec "$root/bin/python" "$root/launch.py" "$@"\n')
+    write_script(bundle / "batchmuxer",
+                 'root=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)\n'
+                 'exec "$root/bin/python" -m mux_cli.main "$@"\n')
+    shutil.copy2(HERE / "launch.py", bundle / "launch.py")
+    shutil.copy2(HERE / "README.md", bundle / "README.md")
+    shutil.copytree(REPO / "apps/frontend/dist", bundle / "web")
+    notices(bundle, binaries, dependencies, sevenzip)
+    shutil.copyfile("/etc/ssl/certs/ca-certificates.crt", bundle / "licenses" / "ca-certificates.crt")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sevenzip", type=Path, help="Path to the installed 7-Zip ELF binary")
+    parser.add_argument("--out", type=Path, default=REPO / "dist")
+    args = parser.parse_args()
+    if platform.machine() != "x86_64" or platform.freedesktop_os_release().get("ID") != "ubuntu":
+        parser.error("this build supports x86-64 Ubuntu")
+    sevenzip = args.sevenzip or next((path for path in (Path("/usr/lib/7zip/7z"), Path("/usr/bin/7zz")) if path.is_file()), None)
+    if sevenzip is None or not sevenzip.is_file():
+        parser.error("give the path to an existing 7-Zip ELF binary with --sevenzip")
+    if not (REPO / "apps/frontend/dist/index.html").is_file():
+        parser.error("build the frontend with the installed Node dependencies first")
+
+    version = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
+    name = f"BatchMuxer-{version}-ubuntu-x86_64"
+    destination = args.out.resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    archive = destination / (name + ".tar.xz")
+    with tempfile.TemporaryDirectory(prefix="batchmuxer-portable-", dir=destination) as work:
+        stage = Path(work)
+        build(stage / name, sevenzip.resolve(strict=True))
+        draft = stage / archive.name
+        subprocess.run(["tar", "--use-compress-program=xz -T2", "-cf", str(draft), "-C", work, name], check=True)
+        os.replace(draft, archive)
+    with archive.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    archive.with_suffix(archive.suffix + ".sha256").write_text(f"{digest}  {archive.name}\n")
+    print(archive)
+
+
+if __name__ == "__main__":
+    main()

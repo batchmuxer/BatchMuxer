@@ -4,20 +4,22 @@ This is a source release checkpoint, not a signed production release or self-con
 
 | Area | Status | Evidence or next action |
 |---|---|---|
-| Python engine / CLI | Verified in Linux | Latest run passed 139 tests and 71 subtests. Three mux-writing cases were excluded and passed in an earlier approved run. |
+| Python engine / CLI | Verified in Linux | Latest run passed 142 tests and 71 subtests. Three mux-writing cases were excluded and passed in an earlier approved run. |
 | Source acquisition | Verified on local fixtures | Native ZIP/HTTP and 7-Zip/Aria2 tests |
 | Real MKV production | Verified in Linux | FFmpeg audio conversion and MKVMerge assembly; FFprobe checked output |
 | Movie / multi-episode planning | Verified | Synthetic fixtures cover reordered streams and attachments. The 13-episode owner-provided season verified matching and review, with two approved outputs verified separately. |
 | Approvals and safeguards | Verified | Stale/tampered plans, missing approval, output collision, immutable sources, cancellation |
 | SQLite / scheduling / API | Verified | Migrations, job claiming and locks, persistent plans and approvals, authenticated endpoints |
 | React build | Verified | TypeScript + production Vite build |
-| React interaction + real API | Verified | Six DOM tests passed. The opt-in live mux test was skipped. |
+| React interaction + real API | Verified | Seven DOM tests passed. The opt-in live mux test was skipped. |
 | Graphical browser / responsive layout | Verified | Headed Chrome verified two competing S04E01 sources, Season 6 ambiguity policies, Matroska and standalone output review, metadata overrides, settings file round-trip and a 390 px viewport. |
 | Settings import and export | Verified on Ubuntu | Chrome exported settings for two episodes, cleared the workspace, reopened the JSON and reproduced the selected subtitle paths. The CLI reviewed the exported file. No media job was started. |
 | Linux Tauri package | Built | Tauri produced an amd64 `.deb`. The native window and backend startup were checked in Ubuntu WSLg. Native sign-in and the Windows package remain open. |
 | Docker image and Compose runtime | Verified in Ubuntu WSL2 | Rootless Compose built the image, served the UI, authenticated requests, inspected a bind-mounted fixture and restored a draft after restart. The service ran as UID/GID 10001. |
 | Native extraction and track-only Matroska | Verified through review | FFprobe inspected authorized source files, and CLI and Chrome verified exact stream choices, output formats, paths and the approval boundary. Actual export is pending user execution. |
-| TVmaze live service | Not verified | Mocked metadata adapter tests; enable only with explicit user consent |
+| Episode metadata and progress | Verified in Linux | Two owner-approved subtitle-only MKVs were validated with FFprobe and MKVToolNix. The first has no container title or episode tags. The second has the exact formatted title and COMMENT tag. The source and fixture hashes matched. |
+| Ubuntu portable bundle | Verified on 26.04.1 x86-64 | Built offline from installed dependencies. Relocated launch, CLI, media tools, service state, and headed browser review were checked. |
+| TVmaze tag selection | Verified offline | Mocked TVmaze responses covered batch lookup and selective application. A live API call was not run. |
 
 ## Reproduce
 

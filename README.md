@@ -2,7 +2,28 @@
 
 Local-first batch Matroska authoring for movies and series. One shared Python core powers a CLI, headless API, React web workspace and Tauri desktop wrapper. Video is copy-only; only audio may be encoded.
 
-**Status: 0.1.0 MVP source checkpoint — all five planned implementation blocks.** Real media-tool and web-to-API integration tests pass on Linux. Native desktop installers, visual browser testing and Docker runtime verification still need their target environments. See [release checklist](docs/RELEASE_CHECKLIST.md).
+**Status: 0.1.0.** The portable bundle, WebUI and selected media workflows have been verified on x86-64 Ubuntu. See the [release checklist](docs/RELEASE_CHECKLIST.md) for details.
+
+## Portable Ubuntu version
+
+Use `dist/BatchMuxer-0.1.0-ubuntu-x86_64.tar.xz` when available. Extract it and run:
+
+```sh
+tar -xJf BatchMuxer-0.1.0-ubuntu-x86_64.tar.xz
+cd BatchMuxer-0.1.0-ubuntu-x86_64
+./BatchMuxer --media-dir "/absolute/path/to/media"
+```
+
+Open the local URL and enter the access token printed by the launcher. The bundle includes Python, the WebUI, FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip. It uses your existing browser. Its database and token live in `state/`. Run `./BatchMuxer --help` for headless mode, additional media roots and port selection. Tested on Ubuntu 26.04.1 x86-64.
+
+To build the archive offline from this checkout using already installed development dependencies:
+
+```sh
+npm run build --prefix apps/frontend
+uv run --offline --no-sync python deployment/portable/build.py
+```
+
+If the 7-Zip executable is already extracted outside the system tool directories, pass its existing path as `--sevenzip /path/to/7z`. The archive and its SHA-256 checksum are written to `dist/`.
 
 ## Quick start
 
@@ -43,7 +64,13 @@ Open **http://127.0.0.1:8000/** and enter your local token. Use paths inside the
 2. Select tracks in **Multiplexer** and edit audio, flags, and episode overrides. Batch selection updates automatically.
 3. Use **File → Export settings** to save your work and **File → Import settings** to reopen it.
 4. Configure your destination and format in **Output**, then click **Review outputs**.
-5. Approve the exact tracks and output paths, then enqueue. Monitor jobs and view logs in **Queue**.
+5. Approve the exact tracks and output paths, then enqueue. The **Queue** shows per-file progress, batch completion, and published, failed, and cancelled counts.
+
+### Episode titles and TVmaze
+
+In **Metadata**, paste bulk reference titles for the `{episode_title}` filename token. Use `{season_number:02}` and `{episode_number:02}` for zero-padded numbers. Series MKVs start with an empty container title and no episode tags. Set a batch default or edit individual episodes under **Embedded episode metadata**. Enable **Format title and tag values** to use the same tokens explicitly in those fields.
+
+Local processing works offline. When you want to look up metadata, start BatchMuxer with `BATCHMUXER_ALLOW_NETWORK=1`. In Metadata, search TVmaze, select the show, then preview and choose the episodes and specific tags to apply. All embed tag choices start unchecked. [TVmaze API](https://www.tvmaze.com/api)
 
 The service never overwrites an existing output. It requires a separate state directory and a destination filesystem supporting hard links.
 
