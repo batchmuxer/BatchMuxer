@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent, PointerEvent } from 'react';
-import type { Choice, Group, Inspection, Preview, Stream, TrackFlag } from './types';
-import { basename, episodeLabel, trackFlagLabels, trackKey } from './types';
+import type { Choice, Group, Inspection, Preview, Stream, TrackFlag, TrackOptionCatalog } from './types';
+import { basename, episodeLabel, sizeLabel, trackFlagLabels, trackKey } from './types';
 import { AudioControls } from './AudioControls';
+import { TrackOptions } from './TrackOptions';
 
 const selectableKinds = new Set(['video', 'audio', 'subtitle', 'attachment']);
 const codecs = ['opus', 'aac', 'ac3', 'eac3', 'flac', 'vorbis', 'mp3', 'pcm'];
@@ -41,11 +42,13 @@ function Divider({ label, size, onResize, reverse = false }: {
     }} />;
 }
 
-export function TrackWorkspace({ inspection, reference, choices, preview, onReference, onToggle, onEdit, onReorder, onUseOnly }: {
+export function TrackWorkspace({ inspection, reference, choices, preview, catalog, onAddSources, onReference, onToggle, onEdit, onReorder, onUseOnly }: {
   inspection: Inspection;
   reference: number;
   choices: Record<string, Choice>;
   preview: Preview | null;
+  catalog: TrackOptionCatalog;
+  onAddSources: () => void;
   onReference: (index: number) => void;
   onToggle: (path: string, stream: Stream) => void;
   onEdit: (keys: string[], patch: Partial<Choice>) => void;
@@ -58,7 +61,7 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
   const [showEpisodes, setShowEpisodes] = useState(true);
   const [showProperties, setShowProperties] = useState(true);
   const [episodeWidth, setEpisodeWidth] = useState(() => savedSize('batchmuxer-episode-width', 174));
-  const [propertyWidth, setPropertyWidth] = useState(() => savedSize('batchmuxer-property-width', 256));
+  const [propertyWidth, setPropertyWidth] = useState(() => savedSize('batchmuxer-property-width', 336));
   const [dragged, setDragged] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState('');
@@ -137,6 +140,19 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
     </aside>}
     {showLeft && <Divider label="Resize episode navigator" size={episodeWidth} onResize={value => resize(value, 'batchmuxer-episode-width', setEpisodeWidth)} />}
     <div className="track-center">
+      <section className="source-files-group" aria-labelledby="track-sources-heading">
+        <div className="track-section-head"><h2 id="track-sources-heading">Source files</h2>
+          <button type="button" onClick={onAddSources}>Add source files</button>
+        </div>
+        <div className="table-wrap"><table aria-label="Source files for this group">
+          <thead><tr><th>File name</th><th>Container</th><th>Size</th><th>Directory</th></tr></thead>
+          <tbody>{group?.assets.map(asset => <tr key={asset.source.path}>
+            <td>{basename(asset.source.path)}</td><td>{asset.container?.split(',')[0] || '—'}</td>
+            <td>{sizeLabel(asset.source.size)}</td><td title={asset.source.path}>{asset.source.path.slice(0, -basename(asset.source.path).length)}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </section>
+      <h2 className="tracks-group-heading">Tracks and attachments</h2>
       {!tracks.length && <p className="muted">No selectable tracks in this group.</p>}
       <div className="row-actions track-filters">
         <label>Track type <select value={kind} onChange={event => setKind(event.target.value)}>
@@ -185,6 +201,7 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
         {!editable && <p>Inherited selection</p>}
         {editable && !selectedChoice && <p>Include this track to edit its output properties.</p>}
         {!!editableTracks.length && editable && <div className="form">
+          <fieldset className="property-fields"><legend>General options</legend>
           <label className="field">Track name<input placeholder={selectedChoice?.title === '' ? 'No track name' : selectedTrack.track.title ?? 'Preserve source title'}
             value={editableTracks.every(item => visibleChoices[item.key].title === selectedChoice?.title) ? selectedChoice?.title ?? '' : ''}
             onChange={event => onEdit(editableTracks.map(item => item.key), { title: event.target.value || null })} /></label>
@@ -201,6 +218,8 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
               <option value="mixed" disabled>Mixed</option><option value="">Preserve</option><option value="true">Yes</option><option value="false">No</option>
             </select>
           </label>)}
+          </fieldset>
+          <fieldset className="property-fields"><legend>Timing and processing</legend>
           <label className="field">Track delay (ms)
             <input type="number" step={1} min={-3600000} max={3600000} value={selectedChoice?.delay_ms ?? ''}
               onChange={event => onEdit(editableTracks.map(item => item.key), {
@@ -215,6 +234,12 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
                   action: codec === 'copy' ? 'copy' : 'encode',
                   audio_codec: codec === 'copy' ? null : codec,
                   audio_settings: null,
+                  ...(active.length === 1 ? { mux_options: Object.fromEntries(
+                    Object.entries(selectedChoice?.mux_options ?? {}).filter(([option]) => {
+                      const spec = catalog[option];
+                      const targetCodec = codec === 'copy' ? selectedTrack.track.codec ?? '' : codec;
+                      return (codec === 'copy' || option !== 'keep_track_tags') && (!spec?.codecs.length || spec.codecs.includes(targetCodec));
+                    })) } : {}),
                 });
               }}>
               <option value="mixed" disabled>Mixed</option><option value="copy">Copy</option>
@@ -227,6 +252,9 @@ export function TrackWorkspace({ inspection, reference, choices, preview, onRefe
               onChange={settings => onEdit([selectedTrack.key], {
                 audio_settings: Object.values(settings).some(value => value != null) ? settings : null,
               })} />}
+          </fieldset>
+          {active.length === 1 && selectedChoice && <TrackOptions key={selectedTrack.key} track={selectedTrack.track}
+            choice={selectedChoice} catalog={catalog} onChange={mux_options => onEdit([selectedTrack.key], { mux_options })} />}
         </div>}
       </>}
       {!selectedTrack && <p>Select a track to edit its properties.</p>}

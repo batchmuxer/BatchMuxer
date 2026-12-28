@@ -10,6 +10,7 @@ export function MatroskaMetadata({ scope, value, onChange, series = false, defau
   defaultTitle?: string;
   inherited?: Tag[];
 }) {
+  const [xmlError, setXmlError] = useState('');
   const [tagName, setTagName] = useState('');
   const [tagValue, setTagValue] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
@@ -59,6 +60,16 @@ export function MatroskaMetadata({ scope, value, onChange, series = false, defau
 
   const inheritedRows = inherited.filter(tag => !removed.includes(tag.name) && !tags.some(item => item.name === tag.name));
 
+  async function loadXml(file: File) {
+    try {
+      if (file.size > 262144) throw new Error('Choose a tag XML file smaller than 256 KiB.');
+      onChange({ ...value, global_tags_xml: await file.text() });
+      setXmlError('');
+    } catch (reason) {
+      setXmlError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
   return <div className="matroska-metadata">
     <div className="inline-form">
       <label className="field">{scope} container title mode
@@ -106,6 +117,27 @@ export function MatroskaMetadata({ scope, value, onChange, series = false, defau
         <td><button type="button" onClick={() => onChange({ ...value, remove_tags: removed.filter(item => item !== tag) })}>Restore {tag}</button></td>
       </tr>)}</tbody>
     </table></div>}
+    <details className="global-tags-editor" open={value.global_tags_xml ? true : undefined}>
+      <summary>Global tags XML</summary>
+      <label className="field">Load {scope} global tags XML
+        <input type="file" accept=".xml,text/xml,application/xml" onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file) void loadXml(file);
+        }} />
+      </label>
+      <label className="field">{scope} global tags XML
+        <textarea rows={7} spellCheck={false} placeholder="<Tags>…</Tags>" value={value.global_tags_xml ?? ''}
+          onChange={event => onChange({ ...value, global_tags_xml: event.target.value })} />
+      </label>
+      <div className="row-actions">
+        {inherited.length > 0 || /^S\d+E\d+$/.test(scope) ? <button type="button"
+          onClick={() => onChange({ ...value, global_tags_xml: null })}>Inherit batch XML</button> : null}
+        <button type="button" onClick={() => onChange({ ...value, global_tags_xml: '' })}>Clear XML</button>
+      </div>
+      <small>MKVToolNix XML supports nested tags, languages, target levels and inline binary values.</small>
+      {xmlError && <p className="error" role="alert">{xmlError}</p>}
+    </details>
     <div className="inline-form">
       <label className="field">{scope} tag name <input maxLength={80} value={tagName} placeholder="DESCRIPTION"
         onChange={event => setTagName(event.target.value)} /></label>

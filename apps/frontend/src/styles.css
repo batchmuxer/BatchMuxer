@@ -295,3 +295,51 @@ td small { display: block; }
 .tvmaze-import { border: 1px solid var(--border); }
 .tvmaze-episodes { display: grid; gap: 4px; max-height: 9rem; overflow-y: auto; }
 .tvmaze-tags { display: flex; flex-wrap: wrap; gap: 6px 12px; border: 1px solid var(--border); margin: 0; padding: 6px 8px; }
+
+/* Shared desktop-style shell for the browser and native WebView. */
+.workspace-frame {
+  --workspace: #f1f1f1; --bar: #e7e7e7; --surface: #fff; --subtle: #f5f5f5;
+  --border: #c4c4c4; --strong-border: #a5a5a5; --text: #1f2327; --muted: #4e5660;
+  --selection: #d8e9fd; --accent: #235e9e; --header: #e9e9e9; --header-text: #22272d;
+}
+.workspace-frame[data-theme='dark'] {
+  --workspace: #252729; --bar: #343639; --surface: #292b2e; --subtle: #2e3033;
+  --border: #494b4f; --strong-border: #62656a; --text: #eaedf2; --muted: #b9bec7;
+  --selection: #284565; --accent: #2c6ba8; --header: #202225; --header-text: #eaedf2;
+}
+.workspace-chrome { border-bottom: 1px solid var(--border); }
+.menu-bar > button:hover:not(:disabled), .workspace-menu > summary:hover { background: var(--selection); }
+.workspace-body { min-width: 0; display: grid; grid-template-columns: 106px minmax(0, 1fr); }
+.tool-rail { display: flex; flex-direction: column; align-items: stretch; gap: 1px; background: var(--bar); border-right: 1px solid var(--border); padding: 6px; }
+.tool-rail button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 62px; border: 1px solid transparent; background: transparent; padding: 5px 3px; }
+.tool-rail button[aria-current='page'] { background: var(--selection); border-color: var(--strong-border); color: var(--focus); font-weight: 650; }
+.workspace-main > .workspace-nav { margin: -10px -10px 0; padding-top: 7px; padding-inline: 8px; background: var(--workspace); }
+.workspace-main > .workspace-nav button { border: 1px solid var(--border); border-bottom: 0; background: var(--bar); min-width: 73px; }
+.workspace-main > .workspace-nav button[aria-current='page'] { background: var(--surface); box-shadow: none; }
+.workspace-footer { position: sticky; bottom: 0; z-index: 2; background: var(--bar); }
+.workspace-footer .batch-toolbar { border-top: 1px solid var(--border); }
+.workspace-footer .status-bar { position: static; border-top: 0; padding-block: 2px; }
+.track-section-head { display: flex; align-items: center; justify-content: space-between; padding-inline: 4px; border-bottom: 1px solid var(--border); }
+.source-files-group .table-wrap { max-height: 145px; border-radius: 0; }
+.source-files-group td:last-child { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tracks-group-heading { padding-top: 9px !important; }
+.property-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); align-items: start; gap: 6px; padding: 6px; min-width: 0; border: 1px solid var(--border); margin: 0; }
+.property-fields legend { font-weight: 600; }
+.advanced-track-options, .global-tags-editor { display: grid; gap: 6px; }
+.advanced-track-options details, .global-tags-editor { border: 1px solid var(--border); padding-inline: 6px; }
+.track-option textarea, .global-tags-editor textarea, .plan-meta pre { font-family: ui-monospace, monospace; }
+.plan-meta pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
+.tvmaze-lookup { padding: 3px 7px; border: 1px solid var(--border); margin: 4px 8px; }
+.tvmaze-episodes { display: block; overflow: auto; }
+.tvmaze-tag-order { margin: 0; padding-inline-start: 22px; }
+.tvmaze-tag-order li > button { margin-inline-start: 5px; min-height: 21px; }
+@media (max-width: 700px) {
+  .workspace-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .tool-rail { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); padding-block: 2px; }
+  .tool-rail button { flex-direction: row; min-height: 30px; padding: 3px 5px; flex-shrink: 0; }
+  .tool-rail svg { width: 16px; height: 16px; }
+  .workspace-main > .workspace-nav { margin: -6px -6px 0; }
+}
+@media (min-width: 701px) {
+  .tool-rail { position: sticky; top: 36px; align-self: start; min-height: calc(100dvh - 95px); }
+}

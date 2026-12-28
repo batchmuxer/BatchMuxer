@@ -65,3 +65,8 @@ Multiplexer exposes every source, supports audio-only and subtitle-only referenc
 ## File-based workspace update
 
 The WebUI opens directly to Sources. Track selection resolves automatically as the operator adds or changes tracks. Reference episode inheritance, ambiguity policies and episode overrides remain in Multiplexer. File import restores one set of settings and re-inspects the sources. Export includes the batch settings, with exact approval and queue operations available under Review.
+
+
+## Multiplexer workspace update
+
+The WebUI and native WebView share the desktop-style tool rail, Multiplexer tabs, source list, track inspector, and bottom destination controls. The properties pane groups native MKVMerge settings by timing, track tags, video, color and projection, audio, and subtitles. External attachments have a dedicated tab. Metadata exposes direct TVmaze ID and name search, episode sorting, independent reference fields, tag ordering, and batch or episode global XML. Queue progress arrives on one authenticated event stream.

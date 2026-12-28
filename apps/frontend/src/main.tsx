@@ -3,8 +3,9 @@ import { createRoot } from 'react-dom/client';
 import type { FormEvent, ReactNode } from 'react';
 import { Api, exportJson } from './api';
 import { basename, episodeLabel, trackKey } from './types';
-import type { AcquisitionJob, Choice, Config, EpisodeOverride, Group, Inspection, Issue, Job, Kind, Metadata, OutputNaming, SeasonPolicy, SourceGroup, StoredPlan, Stream, Tool, WorkspaceDocument, WorkspaceRevision, WorkspaceSelection, WorkspaceSettings } from './types';
+import type { AcquisitionJob, AttachmentSetting, Choice, Config, EpisodeOverride, Group, Inspection, Issue, Job, Kind, Metadata, OutputNaming, SeasonPolicy, SourceGroup, StoredPlan, Stream, Tool, TrackOptionCatalog, WorkspaceDocument, WorkspaceRevision, WorkspaceSelection, WorkspaceSettings } from './types';
 import { AcquisitionJobs } from './AcquisitionJobs';
+import { AttachmentsWorkspace } from './AttachmentsWorkspace';
 import { OutputWorkspace } from './OutputWorkspace';
 import { MetadataWorkspace } from './MetadataWorkspace';
 import { EpisodeOverrides } from './EpisodeOverrides';
@@ -43,6 +44,8 @@ function baseChoice(path:string, stream:Stream):Choice {return {source_path:path
 
 export function App() {
   const [api,setApi]=useState<Api|null>(null), [token,setToken]=useState(''), [config,setConfig]=useState<Config|null>(null);
+  const [queueConnection, setQueueConnection] = useState(false);
+  const [queueReconnect, setQueueReconnect] = useState(0);
   const [tools, setTools] = useState<Tool[]>([]), [jobs, setJobs] = useState<Job[]>([]);
   const [view,setView]=useState<View>('sources'), [busy,setBusy]=useState(''), [error,setError]=useState(''), [notice,setNotice]=useState('');
   const [inspection, setInspection] = useState<Inspection | null>(null);
@@ -62,7 +65,8 @@ export function App() {
   const [seasonPolicies, setSeasonPolicies] = useState<SeasonPolicy[]>([]);
   const [outputDir,setOutputDir]=useState(''), [pattern,setPattern]=useState(''), [metaTitle,setMetaTitle]=useState(''), [year,setYear]=useState(''), [metadata,setMetadata]=useState<Metadata|null>(null), [attachments,setAttachments]=useState('');
   const [approver,setApprover]=useState('Local operator'), [confirmed,setConfirmed]=useState(false), [log,setLog]=useState<{title:string;text:string}|null>(null);
-  const [browser, setBrowser] = useState<'sources' | 'destination' | null>(null);
+  const [browser, setBrowser] = useState<'sources' | 'destination' | 'attachments' | null>(null);
+  const [catalog, setCatalog] = useState<TrackOptionCatalog>({});
   const [recursive, setRecursive] = useState(true);
   const [sourceLabel, setSourceLabel] = useState('Local media');
   const [revision, setRevision] = useState<WorkspaceRevision | null>(null);
@@ -77,6 +81,7 @@ export function App() {
       return { value: [], error: 'Enter valid JSON for the external attachments.' };
     }
   }, [attachments]);
+  const externalAttachments = Array.isArray(attachmentInput.value) ? attachmentInput.value as AttachmentSetting[] : [];
   const selectedChoices = useMemo(() => Object.values(choices), [choices]);
   const inputPaths = linePaths(paths);
   const defaultName = basename((inputPaths[0] ?? stagedSources[0]?.paths[0] ?? '').replace(/[\\/]+$/, ''))
@@ -110,22 +115,33 @@ export function App() {
     try {await fn();} catch(e) {setError(e instanceof Error?e.message:String(e));} finally{setBusy('');}
   }
   async function refresh(client: Api) {
-    const [currentJobs, currentTools, acquisitions] = await Promise.all([
-      client.request<Job[]>('/api/jobs'),
-      client.request<Tool[]>('/api/tools'),
-      client.request<AcquisitionJob[]>('/api/acquisition-jobs'),
+    const [toolStatuses, options] = await Promise.all([
+      client.request<Tool[]>('/api/tools'), client.request<TrackOptionCatalog>('/api/track-options'),
     ]);
-    setJobs(currentJobs);
-    setTools(currentTools);
-    setAcquisitionJobs(acquisitions);
+    setTools(toolStatuses);
+    setCatalog(options);
   }
-  useEffect(()=>{if(!api)return;let cancelled=false;
-    const interval = setInterval(() => {
-      api.request<Job[]>('/api/jobs').then(value => { if (!cancelled) setJobs(value); }).catch(() => {});
-      api.request<AcquisitionJob[]>('/api/acquisition-jobs').then(value => { if (!cancelled) setAcquisitionJobs(value); }).catch(() => {});
-    }, 1000);
-    return()=>{cancelled=true;clearInterval(interval);};
-  },[api]);
+  useEffect(() => {
+    if (!api) return;
+    const controller = new AbortController();
+    let timer = 0;
+    let retry = 500;
+    const open = () => {
+      api.events<{ jobs: Job[]; acquisitions: AcquisitionJob[] }>('/api/queue/events', controller.signal, snapshot => {
+        retry = 500;
+        setQueueConnection(true);
+        setJobs(snapshot.jobs);
+        setAcquisitionJobs(snapshot.acquisitions);
+      }).catch(() => {}).finally(() => {
+        if (controller.signal.aborted) return;
+        setQueueConnection(false);
+        timer = window.setTimeout(open, retry);
+        retry = Math.min(retry * 2, 15000);
+      });
+    };
+    open();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [api, queueReconnect]);
   function resetSelection() {
     setSelection(null);
     setOverrides([]);
@@ -158,6 +174,26 @@ export function App() {
   function addPaths(selected: string[]) {
     setPaths(previous => [...new Set([...linePaths(previous), ...selected])].join('\n'));
     changeSources();
+  }
+
+  function updateAttachments(entries: AttachmentSetting[]) {
+    setAttachments(JSON.stringify(entries));
+    clearPlan();
+  }
+
+  function addAttachments(paths: string[]) {
+    const selected = [...externalAttachments];
+    for (const path of paths) {
+      if (selected.some(item => item.path === path)) continue;
+      const name = basename(path);
+      const ext = name.split('.').at(-1)?.toLowerCase() ?? '';
+      const known: Record<string, string> = {
+        ttf: 'font/ttf', otf: 'font/otf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+        webp: 'image/webp', xml: 'application/xml', txt: 'text/plain',
+      };
+      selected.push({ path, name, mime_type: known[ext] ?? 'application/octet-stream' });
+    }
+    updateAttachments(selected);
   }
 
   function setDestination(path: string) {
@@ -200,6 +236,7 @@ export function App() {
     newSettings();
     setApi(null);
     setConfig(null);
+    setQueueConnection(false);
     setJobs([]);
     setAcquisitionJobs([]);
   }
@@ -401,13 +438,14 @@ export function App() {
     });
   }
   async function enqueue() {if(!api||!plan)return;await action('Queueing jobs',async()=>{await api.request<Job[]>(`/api/plans/${plan.plan.id}/enqueue`,{});await refresh(api);setView('queue');setNotice('Approved jobs submitted to queue.');});}
-  async function cancelJob(id:string) {if(!api)return;await action('Requesting cancellation',async()=>{await api.request(`/api/jobs/${id}/cancel`,{});setJobs(await api.request<Job[]>('/api/jobs'));});}
+  async function cancelJob(id:string) {if(!api)return;await action('Requesting cancellation',async()=>{const changed = await api.request<Job>(`/api/jobs/${id}/cancel`, {});
+    setJobs(previous => previous.map(job => job.id === id ? changed : job));});}
   async function showLog(job:Job) {if(!api)return;await action('Loading log',async()=>{const result=await api.request<{text:string}>(`/api/jobs/${job.id}/log`);setLog({title:basename(job.output_path),text:result.text||'(No process log is available for this job.)'});});}
 
   if(!api||!config) return <main className="connect-page"><div className="connect-brand"><div className="brand-mark"><span/><span/><span/></div><strong>BatchMuxer</strong></div><div className="connect-card"><div className="connect-orbit"><Icon name="tracks" size={40}/></div><h1>Connect to your workspace</h1><p>Enter the access token configured for your local BatchMuxer service.</p><form onSubmit={connect}><Field label="Access token"><input type="password" value={token} onChange={e=>setToken(e.target.value)} autoComplete="off" required autoFocus placeholder="BATCHMUXER_TOKEN"/></Field>{error&&<div className="error" role="alert">{error}</div>}<button className="primary wide" disabled={!!busy||!token}>{busy||'Connect'} <Icon name="arrow"/></button></form><small>Media stays on your authorized filesystem. No account or cloud upload is required.</small></div></main>;
 
   return <WorkspaceFrame
-    view={view} onNavigate={navigate} onRefresh={() => action('Refreshing', () => refresh(api))}
+    view={view} onNavigate={navigate} onRefresh={() => { setQueueReconnect(value => value + 1); void action('Refreshing', () => refresh(api)); }}
     onDisconnect={disconnect} onNew={newSettings} onImport={() => settingsFile.current?.click()}
     onExport={exportSettings}
     busy={!!busy} batchName={inputPaths.length || name.trim() || stagedSources.length ? batchName : undefined} destination={outputDir}
@@ -520,6 +558,7 @@ export function App() {
       </Panel> : <>
         <Issues issues={issues}/>
         <TrackWorkspace key={inspection.session.id} inspection={inspection} reference={groupIndex} choices={choices} preview={preview ?? null}
+          catalog={catalog} onAddSources={() => { navigate('sources'); setBrowser('sources'); }}
           onReference={index => { initGroup(inspection, index); resetSelection(); }} onToggle={toggleChoice}
           onEdit={updateChoices} onReorder={reorderChoice} onUseOnly={tracks => {
             setChoices(previous => Object.fromEntries(tracks.map(({ path, track }) => {
@@ -563,9 +602,12 @@ export function App() {
         </Panel>}
       </>)}
       {view === 'metadata' && (inspection ? <MetadataWorkspace api={api} inspection={inspection} metadata={metadata}
-        title={metaTitle || batchName} year={year} network={config.allow_network}
+        title={metaTitle || batchName} year={year} network={config.allow_tvmaze !== false}
         onTitle={value => { setMetaTitle(value); clearPlan(); }} onYear={value => { setYear(value); clearPlan(); }}
-        onMetadata={value => { setMetadata(value); clearPlan(); }} /> : <p className="empty">Inspect sources to edit metadata.</p>)}
+        onMetadata={value => { setMetadata(value); clearPlan(); }} /> : <Panel title="Metadata and TVmaze">
+          <p className="empty">Add and inspect sources to edit Matroska metadata. Series mode matches TVmaze episodes to your files.</p>
+          <div className="form"><button type="button" onClick={() => navigate('sources')}>Add sources</button></div>
+        </Panel>)}
       {view === 'output' && (inspection && !sourcesChanged ? <OutputWorkspace api={api}
         request={preview?.ready && outputDir.trim() && (naming?.mode === 'standalone' || !attachmentInput.error) ? JSON.stringify({ ...selectionInput, output_dir: outputDir.trim(),
           pattern: pattern || null, metadata: currentMetadata(), naming, attachments: naming?.mode === 'standalone' ? [] : attachmentInput.value }) : null}
@@ -573,22 +615,24 @@ export function App() {
         busy={!!busy} onChange={(value, options) => { setPattern(value); setNaming(options); clearPlan(); }}
         onReview={buildPlan} onMetadata={() => navigate('metadata')}>
         {attachmentInput.error && <p className="error" role="alert">{attachmentInput.error}</p>}
-        <details><summary>Import external attachments (JSON)</summary>
-          <Field label="External attachments"><textarea rows={3} value={attachments} onChange={event => { setAttachments(event.target.value); clearPlan(); }} /></Field>
-        </details>
+        <button type="button" onClick={() => navigate('attachments')}>Manage attachments</button>
       </OutputWorkspace> : <p className="empty">Inspect the current sources before configuring output.</p>)}
+      {view === 'attachments' && <AttachmentsWorkspace attachments={externalAttachments}
+        onChange={updateAttachments} onBrowse={() => setBrowser('attachments')} />}
       {view === 'review' && <>
         {!plan && <p className="empty">Choose Review outputs in Output to inspect the exact files before processing.</p>}
         {plan && <ReviewPlan stored={plan} busy={!!busy} approver={approver} confirmed={confirmed}
           onApprover={setApprover} onConfirm={setConfirmed} onApprove={approve} onEnqueue={enqueue} />}
       </>}
       {view === 'queue' && <>
+        {!queueConnection && <p className="muted" role="status">Connecting to live queue updates…</p>}
         <QueueWorkspace jobs={jobs} busy={!!busy} onCancel={job => void cancelJob(job.id)} onLog={job => void showLog(job)} />
         <AcquisitionJobs jobs={acquisitionJobs} onUse={useAcquisition} onExtract={extractArchive} onCancel={cancelAcquisition} />
       </>}
       {browser && <ServerBrowser api={api} foldersOnly={browser === 'destination'} onClose={() => setBrowser(null)}
         onSelect={selected => {
           if (browser === 'destination') setDestination(selected[0]);
+          else if (browser === 'attachments') addAttachments(selected);
           else addPaths(selected);
           setBrowser(null);
         }} />}

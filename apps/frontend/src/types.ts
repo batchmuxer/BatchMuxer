@@ -25,7 +25,10 @@ export const trackFlagLabels = {
   enabled: 'Track enabled',
 };
 export type TrackFlag = keyof typeof trackFlagLabels;
-export type Choice = {source_path: string; stream_index: number; kind: StreamKind; action: 'copy'|'encode'; audio_codec: string|null; language: string|null; title: string|null; default: boolean|null; forced: boolean|null; audio_settings?: AudioSettings|null; commentary?: boolean|null; hearing_impaired?: boolean|null; visual_impaired?: boolean|null; original?: boolean|null; enabled?: boolean|null; delay_ms?: number|null};
+export type Choice = {source_path: string; stream_index: number; kind: StreamKind; action: 'copy'|'encode'; audio_codec: string|null; language: string|null; title: string|null; default: boolean|null; forced: boolean|null; audio_settings?: AudioSettings|null; commentary?: boolean|null; hearing_impaired?: boolean|null; visual_impaired?: boolean|null; original?: boolean|null; enabled?: boolean|null; delay_ms?: number|null; mux_options?: Record<string, string>};
+export type TrackOptionCatalog = Record<string, { label: string; group: string; kinds: StreamKind[];
+  choices: string[]; editor: 'text' | 'xml' | 'timestamps'; codecs: string[] }>;
+export type AttachmentSetting = { path: string; name: string; mime_type: string; description?: string | null };
 export type TrackRule = Omit<Choice, 'kind' | 'source_path' | 'stream_index'> & {
   id: string;
   selector: {kind: StreamKind; language: string | null; title: string | null};
@@ -43,11 +46,11 @@ export type SeasonPolicy = {
   excluded_paths?: string[];
 };
 export type Preview = {ready: boolean; selections: {episode: Episode|null; tracks: Choice[]; notes?: string[]; issues: Issue[]}[]; issues: Issue[]; match_issues: Issue[]; inspection_warnings: Issue[]};
-export type PlanJob = {id: string; output_path: string; title: string|null; tracks: Choice[]; extract?: boolean; selection_notes?: string[]; tags: {name: string; value: string}[]; attachments: {name: string; mime_type: string; source: Snapshot; description: string|null}[]};
+export type PlanJob = {id: string; output_path: string; title: string|null; tracks: Choice[]; extract?: boolean; selection_notes?: string[]; global_tags_xml?: string | null; tags: {name: string; value: string}[]; attachments: {name: string; mime_type: string; source: Snapshot; description: string|null}[]};
 export type StoredPlan = {plan: {id: string; session_id: string; jobs: PlanJob[]; assets: Asset[]}; digest: string; approval: {approved_by: string; approved_at: string}|null; created_at: string};
 export type Job = {id: string; plan_id: string; output_job_id: string; output_path: string; state: 'queued'|'running'|'succeeded'|'failed'|'cancelled'; stage: string; progress: number; message: string; error: string|null; cancel_requested: boolean; updated_at: string; result: {size_bytes: number|null; artifact_dir: string; warning: string|null}|null};
 export type Tool = {name: string; executable: string|null; available: boolean};
-export type Config = {roots: string[]; workers: number; allow_network: boolean};
+export type Config = {roots: string[]; workers: number; allow_network: boolean; allow_tvmaze?: boolean};
 export type Acquisition = {method: string; files: Snapshot[]; staging_path: string|null; warnings: Issue[]};
 export type AcquisitionJob = {
   id: string;
@@ -64,10 +67,10 @@ export type AcquisitionJob = {
   error: string | null;
 };
 export type Tag = { name: string; value: string };
-export type EditableMetadata = { container_title?: string | null; format_tokens?: boolean; extra_tags?: Tag[]; remove_tags?: string[] };
+export type EditableMetadata = { container_title?: string | null; global_tags_xml?: string | null; format_tokens?: boolean; extra_tags?: Tag[]; remove_tags?: string[] };
 export type Metadata = {
   title: EditableMetadata & {title: string; year?: number|null; synopsis?: string|null; tvmaze_id?: number|null};
-  episodes?: (EditableMetadata & {episode: Episode; title?: string|null; synopsis?: string|null; airdate?: string|null})[];
+  episodes?: (EditableMetadata & {episode: Episode; title?: string|null; synopsis?: string|null; airdate?: string|null; rating?: number|null; tvmaze_id?: number|null})[];
 };
 export type SourceGroup = {
   id?: string;

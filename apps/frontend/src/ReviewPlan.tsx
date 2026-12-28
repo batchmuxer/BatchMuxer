@@ -53,11 +53,18 @@ export function ReviewPlan({ stored, busy, approver, confirmed, onApprover, onCo
         <thead><tr><th scope="col">Order</th><th scope="col">Input / stream</th><th scope="col">Kind</th><th scope="col">Action</th><th scope="col">Settings</th></tr></thead>
         <tbody>{job.tracks.map((track, index) => <tr key={trackKey(track.source_path, track.stream_index)}>
           <td>{index + 1}</td><td title={track.source_path}>{basename(track.source_path)} #{track.stream_index}</td><td>{track.kind}</td>
-          <td>{track.action === 'copy' ? 'Copy' : `Encode ${track.audio_codec?.toUpperCase()}`}</td><td>{job.extract && !track.audio_settings ? 'Native file' : trackSettings(track)}</td>
+          <td>{track.action === 'copy' ? 'Copy' : `Encode ${track.audio_codec?.toUpperCase()}`}</td><td>{job.extract && !track.audio_settings ? 'Native file' : <>
+              {trackSettings(track)}
+              {Object.entries(track.mux_options ?? {}).map(([key, value]) => <small key={key}>
+                {key.replaceAll('_', ' ')} · {['timestamps', 'track_tags'].includes(key) ? `${value.length} characters` : value}
+              </small>)}
+            </>}</td>
         </tr>)}</tbody>
       </table></div>
       {job.title !== null && <p className="plan-meta"><strong>Container title</strong> {job.title || 'Empty'}</p>}
       {job.tags.length > 0 && <div className="plan-meta">{job.tags.map(tag => <div key={tag.name}><strong>{tag.name}</strong> {tag.value}</div>)}</div>}
+      {job.global_tags_xml && <details className="plan-meta"><summary>Global tags XML</summary>
+        <pre>{job.global_tags_xml}</pre></details>}
       {!!job.selection_notes?.length && <ul className="plan-meta">{job.selection_notes.map(note => <li key={note}>{note}</li>)}</ul>}
       {job.attachments.length > 0 && <div className="plan-meta"><strong>External attachments</strong>
         {job.attachments.map(item => <div key={item.name}>{item.name} · {item.mime_type} · {item.source.path}</div>)}

@@ -22,7 +22,7 @@ describe('BatchMuxer app', () => {
     expect(screen.getByRole('button', { name: 'Import settings…' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Export settings…' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Home / Sessions' })).toBeNull();
-    fireEvent.click(screen.getByRole('button',{name:'Multiplexer',exact:true}));
+    fireEvent.click(screen.getByRole('button',{name:'Tracks',exact:true}));
     expect(screen.getByText('Track list unavailable')).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'Queue',exact:true}));
     expect(screen.getByText('No queued jobs')).toBeTruthy();

@@ -7,9 +7,12 @@ import { basename, episodeLabel } from './types';
 const tvmazeTags = {
   EPISODE_TITLE: 'Episode title', PART_NUMBER: 'Episode number', SEASON_NUMBER: 'Season number',
   SERIES_TITLE: 'Series title', DATE_RELEASED: 'Air date', SUMMARY: 'Description',
-  TVMAZE_ID: 'TVmaze episode ID', TVMAZE_SERIES_ID: 'TVmaze series ID',
+  TVMAZE_ID: 'TVmaze episode ID', TVMAZE_SERIES_ID: 'TVmaze series ID', RATING: 'Rating (0–10)',
 };
 type TVmazeTag = keyof typeof tvmazeTags;
+const referenceFields = { title: 'Episode name', synopsis: 'Description', rating: 'Rating', airdate: 'Release date' };
+type ReferenceField = keyof typeof referenceFields;
+type SortKey = 'episode' | ReferenceField;
 
 function toggleValue<T>(values: Set<T>, item: T) {
   const next = new Set(values);
@@ -32,13 +35,15 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
   const [bulk, setBulk] = useState('');
   const [separator, setSeparator] = useState('');
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(title);
   const [shows, setShows] = useState<Metadata['title'][]>([]);
   const [lookup, setLookup] = useState('');
   const [pending, setPending] = useState<Metadata | null>(null);
   const [tvmazeEpisodes, setTvmazeEpisodes] = useState(new Set<string>());
-  const [tvmazeSelectedTags, setTvmazeSelectedTags] = useState(new Set<TVmazeTag>());
-  const [tvmazeReferences, setTvmazeReferences] = useState(true);
+  const [tvmazeSelectedTags, setTvmazeSelectedTags] = useState<TVmazeTag[]>([]);
+  const [tvmazeReferences, setTvmazeReferences] = useState(new Set<ReferenceField>(['title', 'airdate']));
+  const [tvmazeSort, setTvmazeSort] = useState<SortKey>('episode');
+  const [tvmazeDescending, setTvmazeDescending] = useState(false);
   const [tvmazeSeriesTitle, setTvmazeSeriesTitle] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -48,7 +53,15 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
   const series = inspection.session.kind === 'series';
   const episodes = inspection.matches.groups.flatMap(group => group.episode ? [group.episode] : []);
   const episodeMetadata = metadata?.episodes ?? [];
-  const pendingEpisodes = pending?.episodes ?? [];
+  const pendingEpisodes = [...(pending?.episodes ?? [])].sort((left, right) => {
+    const defaultOrder = left.episode.season - right.episode.season || left.episode.episode - right.episode.episode;
+    const direction = tvmazeDescending ? -1 : 1;
+    if (tvmazeSort === 'episode') return direction * defaultOrder;
+    const a = left[tvmazeSort], b = right[tvmazeSort];
+    if (a == null || b == null) return (a == null ? 1 : 0) - (b == null ? 1 : 0) || defaultOrder;
+    return direction * (typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b)))
+      || defaultOrder;
+  });
   const matchedTvmaze = new Set(pendingEpisodes.map(item => episodeLabel(item.episode)));
   const unmatchedTvmaze = pending ? episodes.filter(item => !matchedTvmaze.has(episodeLabel(item))) : [];
   const current = { ...metadata, title: { ...metadata?.title, title, year: year ? Number(year) : null } };
@@ -155,7 +168,10 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
     </section>
     {series && <section className="panel" aria-labelledby="episode-metadata-title">
       <div className="panel-head"><h2 id="episode-metadata-title">Episode reference titles</h2></div>
-      {network && <div className="form">
+      <details className="tvmaze-lookup" open={network || undefined}>
+        <summary>TVmaze episode lookup</summary>
+        {!network && <p className="muted">TVmaze lookups are disabled by the service setting BATCHMUXER_ALLOW_TVMAZE.</p>}
+        {network && <div className="form">
         <div className="inline-form">
           <label className="field">Search TVmaze<input value={query} onChange={event => setQuery(event.target.value)} /></label>
           <button type="button" disabled={!query.trim() || loading} onClick={() => tvmaze(async () => {
@@ -164,21 +180,25 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
             setLookup('');
             setPending(null);
           })}>Search</button>
-          <label className="field">TVmaze show<select value={lookup} onChange={event => setLookup(event.target.value)}>
+          <label className="field">Search results<select aria-label="TVmaze search results"
+            value={shows.some(show => String(show.tvmaze_id) === lookup) ? lookup : ''} onChange={event => setLookup(event.target.value)}>
             <option value="">Choose a show</option>{shows.filter(show => show.tvmaze_id).map(show => <option key={show.tvmaze_id} value={String(show.tvmaze_id)}>
               {show.title}{show.year && ` (${show.year})`}
             </option>)}
           </select></label>
-          <button type="button" disabled={!lookup || loading} onClick={() => tvmaze(async () => {
+          <label className="field">TVmaze show ID
+            <input value={lookup} inputMode="numeric" onChange={event => setLookup(event.target.value)} placeholder="e.g. 622" />
+          </label>
+          <button type="button" disabled={!/^[1-9][0-9]{0,9}$/.test(lookup) || loading} onClick={() => tvmaze(async () => {
             const retrieved = await api.request<Metadata>('/api/metadata/resolve', {
               session_id: inspection.session.id, show_id: Number(lookup), allow_network: true,
             });
             setPending(retrieved);
             setTvmazeEpisodes(new Set((retrieved.episodes ?? []).map(item => episodeLabel(item.episode))));
-            setTvmazeSelectedTags(new Set());
-            setTvmazeReferences(true);
+            setTvmazeSelectedTags([]);
+            setTvmazeReferences(new Set<ReferenceField>(['title', 'airdate']));
             setTvmazeSeriesTitle(false);
-          })}>Preview retrieved metadata</button>
+          })}>Fetch episode details</button>
         </div>
         {pending && <div className="tvmaze-import form">
           <div className="row-actions"><strong>{pending.title.title}</strong>
@@ -186,30 +206,62 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
             <a href={`https://www.tvmaze.com/shows/${pending.title.tvmaze_id}`} target="_blank" rel="noreferrer">TVmaze</a>
           </div>
           {!!unmatchedTvmaze.length && <p className="muted">Unavailable on TVmaze: {unmatchedTvmaze.map(episodeLabel).join(', ')}</p>}
-          <div className="tvmaze-episodes" aria-label="TVmaze episodes">
-            {pendingEpisodes.map(item => {
-              const key = episodeLabel(item.episode);
-              return <label className="check-row" key={key}><input type="checkbox" checked={tvmazeEpisodes.has(key)}
-                onChange={() => setTvmazeEpisodes(values => toggleValue(values, key))} /> {key} {item.title}</label>;
-            })}
+          <div className="inline-form">
+            <label className="field">Order episodes by<select aria-label="Order episodes by" value={tvmazeSort}
+              onChange={event => setTvmazeSort(event.target.value as SortKey)}>
+              <option value="episode">Season and episode</option><option value="title">Episode name</option>
+              <option value="rating">Rating</option><option value="airdate">Release date</option>
+            </select></label>
+            <label className="check-row"><input type="checkbox" checked={tvmazeDescending}
+              onChange={event => setTvmazeDescending(event.target.checked)} /> Descending</label>
+            <button type="button" onClick={() => setTvmazeEpisodes(new Set(matchedTvmaze))}>Select all</button>
+            <button type="button" onClick={() => setTvmazeEpisodes(new Set())}>Clear selection</button>
           </div>
-          <label className="check-row"><input type="checkbox" checked={tvmazeReferences}
-            onChange={event => setTvmazeReferences(event.target.checked)} /> Use fetched episode reference titles and dates</label>
+          <div className="table-wrap tvmaze-episodes"><table aria-label="TVmaze episode details">
+            <thead><tr><th>Use</th><th>Episode</th><th>Name and description</th><th>Rating</th><th>Release date</th></tr></thead>
+            <tbody>{pendingEpisodes.map(item => {
+              const key = episodeLabel(item.episode);
+              return <tr key={key}>
+                <td><input type="checkbox" aria-label={`Use TVmaze ${key}`} checked={tvmazeEpisodes.has(key)}
+                  onChange={() => setTvmazeEpisodes(values => toggleValue(values, key))} /></td>
+                <td>{key}</td><td>{item.title || '—'}{item.synopsis && <details><summary>Description</summary>{item.synopsis}</details>}</td>
+                <td>{item.rating ?? '—'}</td><td>{item.airdate || '—'}</td>
+              </tr>;
+            })}</tbody>
+          </table></div>
+          <fieldset className="tvmaze-tags"><legend>Apply reference fields</legend>
+            {(Object.keys(referenceFields) as ReferenceField[]).map(field => <label className="check-row" key={field}>
+              <input type="checkbox" checked={tvmazeReferences.has(field)}
+                aria-label={`Apply reference ${referenceFields[field]}`}
+                onChange={() => setTvmazeReferences(values => toggleValue(values, field))} /> {referenceFields[field]}
+            </label>)}
+          </fieldset>
           <label className="check-row"><input type="checkbox" checked={tvmazeSeriesTitle}
             onChange={event => setTvmazeSeriesTitle(event.target.checked)} /> Use TVmaze series title and year for naming</label>
           <fieldset className="tvmaze-tags"><legend>Embed selected MKV tags</legend>
             {(Object.keys(tvmazeTags) as TVmazeTag[]).map(name => <label className="check-row" key={name}>
-              <input type="checkbox" aria-label={`Embed ${name}`} checked={tvmazeSelectedTags.has(name)}
-                onChange={() => setTvmazeSelectedTags(values => toggleValue(values, name))} />
+              <input type="checkbox" aria-label={`Embed ${name}`} checked={tvmazeSelectedTags.includes(name)}
+                onChange={event => setTvmazeSelectedTags(values => event.target.checked
+                  ? [...values, name] : values.filter(value => value !== name))} />
               {tvmazeTags[name]} <small>{name}</small>
             </label>)}
           </fieldset>
-          <button type="button" disabled={loading || (!tvmazeSeriesTitle && (!tvmazeEpisodes.size || (!tvmazeReferences && !tvmazeSelectedTags.size)))}
+          {!!tvmazeSelectedTags.length && <ol className="tvmaze-tag-order" aria-label="TVmaze tag order">
+            {tvmazeSelectedTags.map((tag, index) => <li key={tag}><code>{tag}</code>
+              {[-1, 1].map(offset => <button type="button" key={offset} disabled={!tvmazeSelectedTags[index + offset]}
+                aria-label={`Move ${tag} ${offset < 0 ? 'up' : 'down'}`} onClick={() => setTvmazeSelectedTags(values => {
+                  const order = [...values];
+                  [order[index], order[index + offset]] = [order[index + offset], order[index]];
+                  return order;
+                })}>{offset < 0 ? '↑' : '↓'}</button>)}
+            </li>)}
+          </ol>}
+          <button type="button" disabled={loading || (!tvmazeSeriesTitle && (!tvmazeEpisodes.size || (!tvmazeReferences.size && !tvmazeSelectedTags.length)))}
             onClick={() => tvmaze(async () => {
               const next = await api.request<Metadata>('/api/metadata/apply-tvmaze', {
                 current, retrieved: pending, options: {
                   episodes: pendingEpisodes.filter(item => tvmazeEpisodes.has(episodeLabel(item.episode))).map(item => item.episode),
-                  reference_titles: tvmazeReferences, series_title: tvmazeSeriesTitle, tags: [...tvmazeSelectedTags],
+                  reference_fields: [...tvmazeReferences], series_title: tvmazeSeriesTitle, tags: tvmazeSelectedTags,
                 },
               });
               onTitle(next.title.title);
@@ -218,7 +270,8 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
               setPending(null);
             })}>Apply selected TVmaze fields</button>
         </div>}
-      </div>}
+        </div>}
+      </details>
       <div className="form">
         <label className="field">Bulk reference titles <code>{'{episode_title}'}</code>
           <textarea aria-label="Bulk reference titles" rows={3} value={bulk} onChange={event => setBulk(event.target.value)} />
@@ -259,6 +312,16 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
         </label>
         {detailEpisode && <>
           <strong>{detailEntry?.title || episodeDetails}</strong>
+          <div className="inline-form">
+            <label className="field">{episodeDetails} reference description
+              <textarea rows={2} value={detailEntry?.synopsis ?? ''} onChange={event =>
+                updateEpisodes([{ ...detailEntry, episode: detailEpisode, synopsis: event.target.value || null }])} />
+            </label>
+            <label className="field">{episodeDetails} reference rating
+              <input type="number" min={0} max={10} step="0.1" value={detailEntry?.rating ?? ''} onChange={event =>
+                updateEpisodes([{ ...detailEntry, episode: detailEpisode, rating: event.target.value ? Number(event.target.value) : null }])} />
+            </label>
+          </div>
           {!!episodeAssets.length && <div className="inline-form">
             <label className="field">Source metadata<select aria-label="Episode source metadata"
               value={selectedSource?.source.path ?? ''} onChange={event => setEpisodeSource(event.target.value)}>
