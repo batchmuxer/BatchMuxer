@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Learn how to install and use BatchMuxer on Linux and Windows.">
+  <title>BatchMuxer documentation</title>
+  <link rel="icon" type="image/png" href="./logo.png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the guide</a>
+  <header>
+    <div class="masthead">
+      <a class="brand" href="./"><img src="./logo.png" width="36" height="36" alt="">BatchMuxer</a>
+      <nav aria-label="Project">
+        <a href="https://github.com/batchmuxer/BatchMuxer">Source</a>
+        <a href="https://github.com/batchmuxer/BatchMuxer/actions/workflows/desktop.yml">Downloads</a>
+      </nav>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="contents">
+      <nav aria-label="On this page">
+        <a href="#install">Install or extract</a>
+        <a href="#first-batch">Make your first MKV</a>
+        <a href="#series">Configure a series</a>
+        <a href="#tracks">Tracks and extraction</a>
+        <a href="#metadata">Metadata and naming</a>
+        <a href="#queue">Review and queue</a>
+        <a href="#cli">Command line</a>
+        <a href="#server">Browser and Docker</a>
+        <a href="#help">Troubleshooting</a>
+        <a href="#development">Development</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <h1>BatchMuxer guide</h1>
+      <p class="intro">Combine video, audio, subtitles, and attachments into Matroska files. Process a single movie or a series of episodes while keeping your original media intact.</p>
+      <p>BatchMuxer copies video as-is. Audio can be copied or encoded by FFmpeg. MKVToolNix assembles the final MKV. This website is the documentation. The application runs on your own machine.</p>
+
+      <section id="install">
+        <h2>Install or extract</h2>
+        <ol>
+          <li>Open <a href="https://github.com/batchmuxer/BatchMuxer/actions/workflows/desktop.yml">Desktop builds</a> and choose a successful run. Download the artifact for your platform and extract GitHub’s outer ZIP.</li>
+          <li>Pick the portable archive for a bundle with media tools, or the smaller installer to use tools already on your system.</li>
+          <li>Launch BatchMuxer. The native window connects to its local backend automatically.</li>
+        </ol>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Platform</th><th scope="col">Portable edition</th><th scope="col">Installable edition</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Linux x86-64</th><td>Extract <code>-portable.tar.xz</code> and run <code>./BatchMuxer</code>.</td><td>Install the <code>.deb</code> using your package manager. GTK 3 and WebKitGTK 4.1 are host dependencies.</td></tr>
+            <tr><th scope="row">Windows x86-64</th><td>Extract <code>-portable.zip</code> and run <code>BatchMuxer.exe</code>.</td><td>Run <code>-setup.exe</code> and follow the prompts. The application uses <a href="https://developer.microsoft.com/en-us/microsoft-edge/webview2/">Microsoft Edge WebView2 Runtime</a>.</td></tr>
+          </tbody>
+        </table></div>
+        <h3>Media tools</h3>
+        <p>The portable archive includes FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip under <code>batchmuxer-runtime/tools/</code>. Keep the runtime directory and the <code>PORTABLE</code> marker beside the launcher. The portable backend also checks executables beside the launcher and in the adjacent <code>tools/</code> folder, which you can use to provide your own builds.</p>
+        <p>The installer includes the shared Python backend. Put FFmpeg and MKVToolNix on the system <code>PATH</code> to work with media. Add Aria2 for URL downloads and 7-Zip for archive extraction. Select <strong>Input → Media tools</strong> to check discovery.</p>
+        <details><summary>Ubuntu example</summary>
+          <pre><code>sudo apt install ffmpeg mkvtoolnix
+# Optional tools for URL downloads and archives
+sudo apt install aria2 7zip</code></pre>
+        </details>
+        <details><summary>Windows PATH check</summary>
+          <p>Open a fresh PowerShell window after adding the tools' directories to your user Path, then run:</p>
+          <pre><code>Get-Command ffmpeg, ffprobe, mkvmerge, mkvextract
+Get-Command aria2c, 7z</code></pre>
+        </details>
+      </section>
+
+      <section id="first-batch">
+        <h2>Make your first MKV</h2>
+        <p>Start with one movie file you’re authorized to use. Portable builds use the <code>media/</code> folder beside the launcher and put their job data in <code>state/</code>. Installed builds use <strong>BatchMuxer Media</strong> in your home folder.</p>
+        <ol>
+          <li>Open <strong>Input</strong>, select <strong>Movie</strong>, and enter a batch title.</li>
+          <li>Add a file or folder and select <strong>Inspect &amp; match</strong>.</li>
+          <li>Open <strong>Tracks</strong>. Choose which streams to keep and drag included rows to set their order.</li>
+          <li>Choose a destination in <strong>Output</strong>. Use <strong>Matroska file</strong> for your first batch.</li>
+          <li>Review the output path and track settings before you approve and enqueue the job.</li>
+        </ol>
+        <h3>Using files already on the machine</h3>
+        <p>Choose <strong>Browse server media</strong> to select files under an authorized root. In the WebUI these are paths on the machine running BatchMuxer. To authorize other folders, stop the backend and set <code>BATCHMUXER_ROOTS</code> before launching again. Use a colon between paths on Linux and a semicolon on Windows. Store the service database outside all media roots.</p>
+        <h3>Archives and direct URLs</h3>
+        <p>Use <strong>Extract archive</strong> for a local archive. For a direct download URL, set <code>BATCHMUXER_ALLOW_NETWORK=1</code> when starting the service and grant consent when submitting the acquisition. Select <strong>Extract after download</strong> for an archive URL. Follow the task in <strong>Queue</strong>, then use <strong>Add staged sources</strong>.</p>
+      </section>
+
+      <section id="series">
+        <h2>Configure a series</h2>
+        <ol>
+          <li>Choose <strong>Series</strong> and add sources named by season and episode, such as <code>Demo.S01E01.mkv</code>.</li>
+          <li>Review <strong>Matching</strong>. Where an episode has multiple sources, inspect their tracks and select the ones you want.</li>
+          <li>In <strong>Tracks</strong>, choose a reference episode. Its selected tracks and properties apply to the batch by matching track characteristics.</li>
+          <li>Use episode overrides for replacements, additions, and omissions. Use the season’s ambiguity policy to ask for review, prefer a named source, use the first match, or omit the ambiguous track.</li>
+        </ol>
+        <p>Check the selection preview before configuring outputs. BatchMuxer matches tracks using stream information and source identity even when a stream's numeric index differs between episodes.</p>
+      </section>
+
+      <section id="tracks">
+        <h2>Tracks and extraction</h2>
+        <ul>
+          <li><strong>Order</strong> — Drag a numbered track in the table, or select it and use the move buttons.</li>
+          <li><strong>Track properties</strong> — Set the name, language, flags, and delay. The property pane shows the settings applicable to the selected track.</li>
+          <li><strong>Audio</strong> — Keep Copy or select Opus, AAC, AC-3, E-AC-3, FLAC, Vorbis, MP3, or PCM. Encoding controls depend on the codec.</li>
+          <li><strong>Attachments</strong> — Check an embedded attachment in the table or add an external file below it. Use Matroska for attachments.</li>
+          <li><strong>Extraction</strong> — Select only audio or subtitles and choose <strong>Standalone audio and subtitle files</strong> in Output for individual files. Use Matroska for a track-only MKV or for codecs that need it.</li>
+        </ul>
+      </section>
+
+      <section id="metadata">
+        <h2>Metadata and naming</h2>
+        <p>Use <strong>Output</strong> to set the destination, filename format, optional folder format, and separator. Try this for a series:</p>
+        <pre><code>Filename   {series} {episode_label} - {episode_title}
+Folders    {series}/Season {season_number:02}</code></pre>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Token</th><th scope="col">Example</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>{series}</code></th><td>Series title from Metadata</td></tr>
+            <tr><th scope="row"><code>{episode_label}</code></th><td><code>S01E03</code></td></tr>
+            <tr><th scope="row"><code>{episode_number:02}</code></th><td><code>03</code></td></tr>
+            <tr><th scope="row"><code>{episode_title}</code></th><td>Reference episode title</td></tr>
+            <tr><th scope="row"><code>{track_title}</code></th><td>Original stream name in a track name format</td></tr>
+            <tr><th scope="row"><code>{track_codec}</code></th><td>Resulting codec in a track name format</td></tr>
+          </tbody>
+        </table></div>
+        <p>Enter reference titles individually or with <strong>Bulk reference titles</strong>. An optional <strong>Reference title format</strong> formats that value before other fields use it. For a track name, try <code>{episode_title} — {track_codec}</code>. Set container titles and embedded tags independently. Enable formatting for container titles and tags when you want to expand tokens there.</p>
+        <h3>TVmaze</h3>
+        <p>Under <strong>Metadata → TVmaze episode lookup</strong>, enter a show ID or search by name. Fetch episode details, sort them by episode, name, description, rating, or release date, and choose which fields and tags to apply. Set <code>BATCHMUXER_ALLOW_TVMAZE=0</code> to disable lookup. <a href="https://www.tvmaze.com/api">TVmaze API</a></p>
+      </section>
+
+      <section id="queue">
+        <h2>Review and queue</h2>
+        <p><strong>Review outputs</strong> shows where each file will go, tracks in output order, audio processing, metadata, and matching decisions. Explicitly approve that review and then enqueue it. Edits require a fresh review. Choose a new path or name if a file already exists.</p>
+        <p>In <strong>Queue</strong>, follow progress, open logs, or cancel jobs. Closing the window or browser leaves the backend running. Press <strong>Ctrl+C</strong> in the terminal running a foreground backend for a clean shutdown. Use <strong>File → Export settings</strong> or <kbd>Ctrl</kbd>+<kbd>S</kbd> to save your work. Importing settings restores editable choices for the listed source paths so you can review them again.</p>
+      </section>
+
+      <section id="cli">
+        <h2>Command line</h2>
+        <p>With the source checkout set up, start with tool diagnostics and review an exported settings file:</p>
+        <pre><code>uv run batchmuxer doctor
+uv run batchmuxer review-settings batchmuxer-settings.json &gt; plan.json</code></pre>
+        <p>Read the entire plan and confirm that its inputs, track settings, and output paths are correct. Approve that exact plan before executing it:</p>
+        <pre><code>uv run batchmuxer approve plan.json --approved-by "Local operator" --confirm --out approval.json
+uv run batchmuxer execute plan.json approval.json --artifacts ./artifacts</code></pre>
+        <p>Use <code>batchmuxer --help</code> for available commands. For persistent jobs, see <code>queue-submit --help</code>, <code>worker --help</code>, <code>jobs --help</code>, and <code>cancel-job --help</code>. The portable Ubuntu browser bundle includes a <code>./batchmuxer</code> launcher.</p>
+      </section>
+
+      <section id="server">
+        <h2>Browser and Docker</h2>
+        <h3>Run the browser launcher</h3>
+        <p>Extract the Ubuntu browser archive and run <code>./BatchMuxer --media-dir "/absolute/path/to/media"</code>. Open the printed loopback URL and paste the access token. Use <code>--no-open</code> to skip browser launch, <code>--port</code> for a specific port, and <code>--state-dir</code> for a separate service directory.</p>
+        <h3>Run the development service</h3>
+        <p>Build the frontend and install the workspace dependencies first. In Bash, choose existing media roots, a separate state directory, and a private token:</p>
+        <pre><code>mkdir -p "$HOME/BatchMuxer-media"
+export BATCHMUXER_ROOTS="$HOME/BatchMuxer-media"
+export BATCHMUXER_DATA_DIR="$HOME/.batchmuxer"
+export BATCHMUXER_TOKEN="$(uv run python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+uv run batchmuxer-server</code></pre>
+        <p>Open <code>http://127.0.0.1:8000</code> and use the configured token. In PowerShell set the same variables with <code>$env:</code>. Keep the token private and the backend on a trusted local interface.</p>
+        <h3>Docker Compose</h3>
+        <p>From <code>deployment/</code>, copy <code>.env.example</code> to <code>.env</code>, set a private token and the existing host media directory, and then run:</p>
+        <pre><code>docker compose config
+docker compose up --build -d
+docker compose logs -f</code></pre>
+        <p>Sign in locally using the configured token. Inside the UI, the mounted folder starts at <code>/media</code>. The service account needs permission to read sources and write new outputs in that mount. Use <code>docker compose down</code> to stop the service and retain its state volume.</p>
+      </section>
+
+      <section id="help">
+        <h2>Troubleshooting</h2>
+        <dl>
+          <dt>A media tool is missing</dt><dd>Check <strong>Input → Media tools</strong>. Extract the full portable archive or put the named executable on <code>PATH</code> for an installed build.</dd>
+          <dt>File path rejected</dt><dd>Select a file inside the service's configured media roots and use its real path. For Docker, use the path inside the container.</dd>
+          <dt>Output collision or changed input</dt><dd>Choose a fresh destination for collisions. Reinspect changed input and approve the newly resolved batch.</dd>
+          <dt>The GUI closed, but the backend is still running</dt><dd>Check the existing backend before launching a second one against the same state. Give active jobs time to finish before stopping it for an upgrade.</dd>
+          <dt>Windows portable startup</dt><dd>Extract all files into a writable folder with WebView2 available. Keep the executable, <code>PORTABLE</code> marker, and <code>batchmuxer-runtime/</code> together. Startup logs are in <code>state/</code>.</dd>
+        </dl>
+      </section>
+
+      <section id="development">
+        <h2>Development and release builds</h2>
+        <p>Use Python 3.12+, uv, Node.js 24, Rust for Tauri, and the platform build libraries. The CLI, server, and desktop package share the Python core.</p>
+        <pre><code>uv sync --all-packages --locked
+npm ci --prefix apps/frontend
+npm run build --prefix apps/frontend
+npm test --prefix apps/frontend
+uv run batchmuxer doctor</code></pre>
+        <p>On Ubuntu with the dependencies installed, build the two desktop variants into fresh staging directories:</p>
+        <pre><code>npm ci --prefix apps/desktop
+uv run --offline --no-sync python deployment/portable/build.py --stage apps/desktop/src-tauri/release-runtime --without-tools
+uv run --offline --no-sync python deployment/portable/build.py --stage apps/desktop/src-tauri/portable-runtime
+uv run --offline --no-sync python deployment/desktop/smoke_runtime.py apps/desktop/src-tauri/release-runtime --system-tools
+npm run build --prefix apps/desktop -- --ci --bundles deb --config src-tauri/tauri.release.conf.json
+uv run --offline --no-sync python deployment/desktop/collect.py</code></pre>
+        <p>Pass <code>--sevenzip /path/to/7z</code> if the tool is installed outside the default system directories. On Windows use the <strong>Desktop builds</strong> workflow for its tool staging and NSIS runner. Both platforms smoke-test their relocated portable archives.</p>
+        <p>For a browser-only Linux release, run <code>uv run --offline --no-sync python deployment/portable/build.py</code> after building the frontend. Desktop and browser artifacts are written to <code>dist/</code> with checksums.</p>
+        <p>For documentation changes, preview this folder with <code>python3 -m http.server 8787 --bind 127.0.0.1 --directory docs</code>. Enable GitHub Actions under <strong>Settings → Pages</strong> to publish the documentation workflow. <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages">GitHub Pages publishing guide</a></p>
+      </section>
+    </main>
+  </div>
+  <footer><a href="https://github.com/batchmuxer/BatchMuxer">BatchMuxer on GitHub</a></footer>
+</body>
+</html>
