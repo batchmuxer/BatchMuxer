@@ -1,3 +1,6 @@
+/.batchmuxer-dev/
+*.bundle
+
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -10,11 +13,24 @@ dist/
 node_modules/
 target/
 /apps/desktop/src-tauri/gen/
+/apps/desktop/src-tauri/release-runtime/
+
+/.batchmuxer/
+/state/
+access-token
+.token-*
+desktop-service
+*.log
 *.sqlite*
 *.db
+*.db-shm
+*.db-wal
+*.scheduler.lock
+
 .env
 .env.*
 !.env.example
+
 artifacts/
 downloads/
 outputs/
@@ -24,9 +40,12 @@ outputs/
 *.webm
 *.zip
 *.7z
+/BatchMuxer-*-portable/
+/BatchMuxer-*-ubuntu-x86_64/
+BatchMuxer-*.tar.xz
+BatchMuxer-*.deb
+BatchMuxer-*-setup.exe
+BatchMuxer-*.sha256
 
 *.tsbuildinfo
-*.scheduler.lock
 playwright-report/
-
-/apps/desktop/src-tauri/release-runtime/

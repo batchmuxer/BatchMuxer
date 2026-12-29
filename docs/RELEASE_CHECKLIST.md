@@ -4,7 +4,7 @@ This checkpoint records the MVP and unsigned release artifacts. The 25-hour plan
 
 | Area | Status | Evidence or next action |
 |---|---|---|
-| Python engine / CLI | Verified in Linux | Latest run passed 150 tests and 71 subtests. Three media-writing cases were excluded and passed in an earlier approved run. |
+| Python engine / CLI | Verified in Linux | Latest run passed 151 tests and 71 subtests. Three media-writing cases were excluded and passed in an earlier approved run. |
 | Source acquisition | Verified on local fixtures | Native ZIP/HTTP and 7-Zip/Aria2 tests |
 | Real MKV production | Verified in Linux | FFmpeg audio conversion and MKVMerge assembly; FFprobe checked output |
 | Movie / multi-episode planning | Verified | Synthetic fixtures cover reordered streams and attachments. The 13-episode owner-provided season verified matching and review, with two approved outputs verified separately. |
@@ -27,6 +27,8 @@ This checkpoint records the MVP and unsigned release artifacts. The 25-hour plan
 | App branding | Verified on Ubuntu | The sign-in and workspace share a PNG generated from `logo.png`. Headed Chrome loaded the same asset as the favicon and displayed the logo in both themes. The Windows installer and uninstaller reference the regenerated `.ico`; Windows package execution remains pending. |
 
 The portable launcher reserves its loopback port before requesting a browser. With a separate test service already listening on port 8000, the browser request targeted the fresh release on a free port. An explicit `--port 8000` returned a bind error without requesting a browser. The test left the older archive and extracted folder in place.
+
+The shared launcher handles the `KeyboardInterrupt` Uvicorn can raise after a graceful Ctrl+C shutdown. A regression test opened an authenticated queue stream and verified its closure, a successful exit, and clean shutdown logs. The patched extracted Linux `0.1.2` runtime passed the same check twice with one isolated state directory. The existing archive checksum still matches.
 
 ## Reproduce
 

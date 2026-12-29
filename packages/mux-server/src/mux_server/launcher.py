@@ -17,7 +17,11 @@ class LocalServer(uvicorn.Server):
 
 def serve(application, *, host: str, port: int, sock: socket | None = None) -> None:
     server = LocalServer(uvicorn.Config(application, host=host, port=port, workers=1))
-    server.run(sockets=[sock] if sock is not None else None)
+    try:
+        server.run(sockets=[sock] if sock is not None else None)
+    except KeyboardInterrupt:
+        # Uvicorn can replay SIGINT after completing its graceful shutdown.
+        pass
 
 
 def main() -> None:

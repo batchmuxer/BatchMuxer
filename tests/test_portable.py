@@ -1,8 +1,14 @@
 import errno
+import os
+import signal
 import socket
+import subprocess
+import sys
+import time
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest.mock import patch
+from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
@@ -28,3 +34,40 @@ def test_explicit_port_in_use_fails():
         with pytest.raises(OSError) as error:
             launch.listen(existing.getsockname()[1])
         assert error.value.errno == errno.EADDRINUSE
+
+
+@pytest.mark.skipif(os.name != "posix", reason="sends SIGINT directly to the server process")
+def test_sigint_closes_queue_stream_and_exits_without_traceback(tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    token = "test-local-shutdown-token"
+    env = {**os.environ, "BATCHMUXER_ROOTS": str(media), "BATCHMUXER_DATA_DIR": str(tmp_path / "state"),
+           "BATCHMUXER_TOKEN": token}
+    with socket.create_server((launch.HOST, 0)) as reservation:
+        port = reservation.getsockname()[1]
+    request = Request(f"http://{launch.HOST}:{port}/api/queue/events", headers={"Authorization": f"Bearer {token}"})
+    opener = build_opener(ProxyHandler({}))
+    command = [sys.executable, "-m", "mux_server.launcher", "--port", str(port)]
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as server:
+        try:
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    stream = opener.open(request, timeout=5)
+                    break
+                except OSError:
+                    if server.poll() is not None or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            with stream:
+                assert stream.readline().startswith(b"data:")
+                assert stream.readline() == b"\n"
+                server.send_signal(signal.SIGINT)
+                assert stream.read() == b""
+                output, _ = server.communicate(timeout=10)
+            assert "Application shutdown complete." in output, output
+            assert "Traceback" not in output, output
+            assert server.returncode == 0, output
+        finally:
+            if server.poll() is None:
+                server.kill()
