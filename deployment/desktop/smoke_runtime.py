@@ -41,7 +41,7 @@ def smoke(runtime: Path, *, system_tools: bool = False) -> None:
                 return reply.read()
 
         with (root / "server.log").open("w+", encoding="utf-8") as log:
-            with subprocess.Popen([*launcher, "--no-open", "--media-dir", str(media), "--state-dir", str(state),
+            with subprocess.Popen([*launcher, "--desktop", "--no-open", "--quiet", "--media-dir", str(media), "--state-dir", str(state),
                                    "--port", str(port)], env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=log) as service:
                 try:
@@ -57,6 +57,8 @@ def smoke(runtime: Path, *, system_tools: bool = False) -> None:
                     else:
                         raise RuntimeError("Packaged backend did not become ready.")
                     token = (state / "access-token").read_text(encoding="utf-8").strip()
+                    desktop_key = (state / "desktop-key").read_text(encoding="utf-8").strip()
+                    assert desktop_key and desktop_key != token
                     roots = json.loads(get("/api/config", token))["roots"]
                     assert [Path(root).resolve(strict=True) for root in roots] == [media]
                     tools = {tool["name"]: tool["executable"] for tool in json.loads(get("/api/tools", token))}

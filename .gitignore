@@ -21,6 +21,9 @@ target/
 access-token
 .token-*
 desktop-service
+desktop-key
+desktop-paths.json
+.desktop-paths-*
 *.log
 *.sqlite*
 *.db

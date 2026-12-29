@@ -228,6 +228,62 @@ def test_media_browser_lists_only_authorized_regular_entries(tmp_path):
     asyncio.run(verify())
 
 
+def test_native_selections_require_a_separate_key_and_keep_file_grants_exact(tmp_path):
+    media = tmp_path / "default"
+    external = tmp_path / "outside"
+    destination = tmp_path / "dest"
+    for directory in (media, external, destination):
+        directory.mkdir()
+    selected, sibling = external / "selected.mkv", external / "sibling.mkv"
+    selected.touch()
+    sibling.touch()
+    state = tmp_path / "state"
+    token = "test-token-long-enough"
+    key = "desktop-grant-key-for-test"
+    auth = {"Authorization": f"Bearer {token}"}
+    native = {**auth, "X-BatchMuxer-Desktop-Key": key}
+
+    async def verify():
+        settings = Settings(token=token, roots=(media,), data_dir=state, desktop_key=key)
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                origin = {"Origin": "tauri://localhost", "Access-Control-Request-Method": "GET",
+                          "Access-Control-Request-Headers": "authorization"}
+                preflight = await client.options("/api/config", headers=origin)
+                assert preflight.headers["access-control-allow-origin"] == "tauri://localhost"
+                denied = await client.options("/api/config", headers={**origin, "Origin": "https://example.invalid"})
+                assert "access-control-allow-origin" not in denied.headers
+
+                def inspect(path):
+                    return client.post("/api/acquire/local", headers=auth, json={"paths": [str(path)]})
+
+                assert (await inspect(selected)).status_code == 400
+                route = "/api/desktop/selection"
+                payload = {"paths": [str(selected)]}
+                assert (await client.post(route, headers=auth, json=payload)).status_code == 403
+                assert (await client.post(route, headers=native, json=payload)).json() == [str(selected)]
+                assert (await inspect(selected)).status_code == 200
+                assert (await inspect(sibling)).status_code == 400
+                forbidden = await client.post(route, headers=native, json={"paths": [str(tmp_path)], "directories": True})
+                assert forbidden.status_code == 400
+                approved = await client.post(route, headers=native, json={"paths": [str(destination)], "directories": True})
+                assert approved.json() == [str(destination)]
+
+        restarted = create_app(settings)
+        async with restarted.router.lifespan_context(restarted):
+            guard = restarted.state.guard
+            assert guard.path(selected) == selected
+            assert guard.path(destination / "new-output.mkv") == destination / "new-output.mkv"
+        web = create_app(Settings(token=token, roots=(media,), data_dir=state))
+        async with web.router.lifespan_context(web):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web), base_url="http://test") as client:
+                assert (await client.post("/api/desktop/selection", headers=native, json=payload)).status_code in (404, 405)
+                assert (await client.post("/api/acquire/local", headers=auth, json=payload)).status_code == 400
+
+    asyncio.run(verify())
+
+
 @unittest.skipUnless(shutil.which("aria2c") and any(shutil.which(tool) for tool in ("7z", "7zz", "7za")),
                      "Aria2 and 7-Zip required")
 def test_background_download_extract_and_running_cancellation(tmp_path):

@@ -24,7 +24,7 @@ from packaging.requirements import Requirement
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LOADER = "ld-linux-x86-64.so.2"
-PORTABLE_REVISION = 5
+PORTABLE_REVISION = 6
 PYTHON_EXCLUDE = shutil.ignore_patterns("__pycache__", "*.pyc", "site-packages", "dist-packages",
                                         "test", "tests", "ensurepip", "idlelib", "tkinter", "turtledemo",
                                         "Scripts", "include", "libs", "tcl")

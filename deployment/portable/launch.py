@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import errno
 import os
-import secrets
 import shutil
 import socket
 import subprocess
@@ -14,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from mux_server.app import create_app
-from mux_server.config import RootGuard, Settings
+from mux_server.config import RootGuard, Settings, desktop_settings, private_token
 from mux_server.launcher import serve
 
 HOST = "127.0.0.1"
@@ -48,27 +47,6 @@ def listen(port: int | None) -> socket.socket:
     return socket.create_server((HOST, 0))
 
 
-def token_for(data: Path) -> str:
-    supplied = os.environ.get("BATCHMUXER_TOKEN")
-    if supplied:
-        return supplied
-    token_file = data / "access-token"
-    if not token_file.exists():
-        # Publish the complete private token before any concurrent launcher can read it.
-        temporary = data / f".token-{secrets.token_hex(8)}"
-        descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(secrets.token_urlsafe(32) + "\n")
-            try:
-                os.link(temporary, token_file)
-            except FileExistsError:
-                pass
-        finally:
-            temporary.unlink(missing_ok=True)
-    return token_file.read_text(encoding="utf-8").strip()
-
-
 def open_browser(url: str) -> None:
     opener = shutil.which("xdg-open")
     if not opener or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
@@ -97,6 +75,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, help="Listen on this port. Defaults to 8000 or a free port if 8000 is busy.")
     parser.add_argument("--no-open", action="store_true", help="Print the URL without opening a browser.")
     parser.add_argument("--quiet", action="store_true", help="Suppress the startup URL and access token.")
+    parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
     if arguments.port is not None and not 1 <= arguments.port <= 65535:
         parser.error("port must be between 1 and 65535")
@@ -117,9 +96,11 @@ def main() -> None:
 
     with listener:
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
-        token = token_for(data)
+        token = configured.token or private_token(data, "access-token")
         settings = Settings(token=token, roots=preview.roots, data_dir=data, workers=preview.workers,
                             allow_network=preview.allow_network, allow_tvmaze=preview.allow_tvmaze, frontend=preview.frontend)
+        if arguments.desktop:
+            settings = desktop_settings(settings)
         port = listener.getsockname()[1]
         url = f"http://{HOST}:{port}"
         if not arguments.quiet:

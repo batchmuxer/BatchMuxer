@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
@@ -47,6 +48,11 @@ class Health(Contract):
 class LocalRequest(Contract):
     paths: tuple[Path, ...] = Field(min_length=1)
     recursive: bool = True
+
+
+class DesktopSelection(Contract):
+    paths: tuple[Path, ...] = Field(min_length=1, max_length=4096)
+    directories: bool = False
 
 
 class MediaEntry(Contract):
@@ -216,6 +222,16 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
             raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
 
     auth = [Depends(authorized)]
+
+    if settings.desktop_key:
+        app.add_middleware(CORSMiddleware, allow_origins=["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"],
+                           allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+
+        @app.post("/api/desktop/selection", dependencies=auth, include_in_schema=False)
+        def desktop_selection(selection: DesktopSelection, x_batchmuxer_desktop_key: Annotated[str, Header()] = ""):
+            if not hmac.compare_digest(x_batchmuxer_desktop_key.encode(), settings.desktop_key.encode()):
+                raise HTTPException(403, "Native file selection is required")
+            return guard().add_desktop_paths(selection.paths, directories=selection.directories)
 
     @app.middleware("http")
     async def response_headers(request: Request, call_next):

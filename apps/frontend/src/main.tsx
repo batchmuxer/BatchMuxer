@@ -17,6 +17,9 @@ import { TrackWorkspace } from './TrackWorkspace';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import type { View } from './WorkspaceFrame';
 import logo from './assets/batchmuxer-logo.png';
+import { desktopBridge } from './desktop';
+import type { DesktopBridge, NativePicker } from './desktop';
+import { applyTheme, readTheme } from './theme';
 import './styles.css';
 
 function Icon({name, size=20}: {name:string;size?:number}) {
@@ -40,19 +43,15 @@ function Empty({title, body}: {title:string;body:string}) {return <div className
 function Issues({issues}: {issues:Issue[]}) {return issues.length ? <div className="issues" role="status">{issues.map((i,n)=><div key={n}><strong>{i.episode ? episodeLabel(i.episode)+' · ' : ''}{i.code?.replaceAll('_',' ') || 'Warning'}</strong><span>{i.message}{(i.source_path||i.path)&&` — ${basename(i.source_path||i.path||'')}`}</span></div>)}</div> : null;}
 function parseJson(text:string, fallback:unknown) {return text.trim() ? JSON.parse(text) : fallback;}
 function currentFilenameTokens(pattern: string) { return pattern.replace(/(?<!\{)\{show\}(?!\})/g, '{series}'); }
-function linePaths(text:string) {return text.split('\n').map(x=>x.trim()).filter(Boolean);}
+function linePaths(text: string, trim = true) {
+  const lines = text.split('\n');
+  return (trim ? lines.map(line => line.trim()) : lines).filter(Boolean);
+}
 function baseChoice(path:string, stream:Stream):Choice {return {source_path:path,stream_index:stream.index,kind:stream.kind,action:'copy',audio_codec:null,language:null,title:null,default:null,forced:null};}
 
-function takeDesktopToken() {
-  if (window.location.hostname !== '127.0.0.1' || !window.location.hash.startsWith('#desktop-token=')) return '';
-  const token = new URLSearchParams(window.location.hash.slice(1)).get('desktop-token') ?? '';
-  window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  return token;
-}
+type LocationTarget = 'sources' | NativePicker;
 
-const desktopToken = takeDesktopToken();
-
-export function App() {
+export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | null } = {}) {
   const [api,setApi]=useState<Api|null>(null), [token,setToken]=useState(''), [config,setConfig]=useState<Config|null>(null);
   const [queueConnection, setQueueConnection] = useState(false);
   const [queueReconnect, setQueueReconnect] = useState(0);
@@ -75,7 +74,7 @@ export function App() {
   const [seasonPolicies, setSeasonPolicies] = useState<SeasonPolicy[]>([]);
   const [outputDir,setOutputDir]=useState(''), [pattern,setPattern]=useState(''), [metaTitle,setMetaTitle]=useState(''), [year,setYear]=useState(''), [metadata,setMetadata]=useState<Metadata|null>(null), [attachments,setAttachments]=useState('');
   const [approver,setApprover]=useState('Local operator'), [confirmed,setConfirmed]=useState(false), [log,setLog]=useState<{title:string;text:string}|null>(null);
-  const [browser, setBrowser] = useState<'sources' | 'destination' | 'attachments' | null>(null);
+  const [browser, setBrowser] = useState<LocationTarget | null>(null);
   const [catalog, setCatalog] = useState<TrackOptionCatalog>({});
   const [recursive, setRecursive] = useState(true);
   const [sourceLabel, setSourceLabel] = useState('Local media');
@@ -93,7 +92,7 @@ export function App() {
   }, [attachments]);
   const externalAttachments = Array.isArray(attachmentInput.value) ? attachmentInput.value as AttachmentSetting[] : [];
   const selectedChoices = useMemo(() => Object.values(choices), [choices]);
-  const inputPaths = linePaths(paths);
+  const inputPaths = linePaths(paths, !desktop);
   const defaultName = basename((inputPaths[0] ?? stagedSources[0]?.paths[0] ?? '').replace(/[\\/]+$/, ''))
     .replace(/\.(mkv|mka|mks|mp4|avi|mov|webm|srt|ass|aac|flac|mp3)$/i, '');
   const batchName = name.trim() || defaultName || 'Untitled batch';
@@ -182,7 +181,7 @@ export function App() {
   }
 
   function addPaths(selected: string[]) {
-    setPaths(previous => [...new Set([...linePaths(previous), ...selected])].join('\n'));
+    setPaths(previous => [...new Set([...linePaths(previous, !desktop), ...selected])].join('\n'));
     changeSources();
   }
 
@@ -209,6 +208,27 @@ export function App() {
   function setDestination(path: string) {
     setOutputDir(path);
     clearPlan();
+  }
+
+  function applyLocations(target: LocationTarget, selected: string[]) {
+    if (!selected.length) return;
+    if (target === 'destination') setDestination(selected[0]);
+    else if (target === 'staging') setWorkspace(selected[0]);
+    else if (target === 'archive') setAcqSource(selected[0]);
+    else if (target === 'attachments') addAttachments(selected);
+    else addPaths(selected);
+  }
+
+  function chooseLocation(target: LocationTarget) {
+    if (!desktop) {
+      setBrowser(target);
+      return;
+    }
+    const start = target === 'destination' ? outputDir : target === 'staging' ? workspace : target === 'archive' ? acqSource : inputPaths.at(-1);
+    void action('Selecting local paths', async () => {
+      const selected = await desktop.pick(target === 'sources' ? 'files' : target, start);
+      applyLocations(target, selected);
+    });
   }
 
   function newSettings() {
@@ -342,31 +362,36 @@ export function App() {
       setNotice(!report && settings.sources.length ? 'Settings imported. Check the source paths and inspect again.' : 'Settings imported.');
     });
   }
-  async function connectWithToken(value: string) {
-    await action('Connecting', async () => {
-      const client = new Api(value.trim());
-      const cfg = await client.request<Config>('/api/config');
-      await refresh(client);
-      setConfig(cfg);
-      setApi(client);
-      setToken('');
-      const root = cfg.roots[0] ?? '';
-      setWorkspace(root);
+  async function connectClient(client: Api) {
+    const cfg = await client.request<Config>('/api/config');
+    await refresh(client);
+    setConfig(cfg);
+    setApi(client);
+    setToken('');
+    const root = cfg.roots[0] ?? '';
+    setWorkspace(root);
+    if (!desktop) {
       setOutputDir(root ? root.replace(/[\\/]$/, '') + (root.includes('\\') ? '\\' : '/') + 'outputs' : '');
       setNotice('Connected to local service');
+    }
+  }
+  function connectDesktop() {
+    if (!desktop) return;
+    void action('Starting BatchMuxer', async () => {
+      const connection = await desktop.connect();
+      await connectClient(new Api(connection.token, `http://127.0.0.1:${connection.port}`));
     });
   }
-  const initialToken = useRef(desktopToken);
+  const desktopStarted = useRef(false);
   useEffect(() => {
-    const initial = initialToken.current;
-    if (initial) {
-      initialToken.current = '';
-      void connectWithToken(initial);
+    if (desktop && !desktopStarted.current) {
+      desktopStarted.current = true;
+      connectDesktop();
     }
-  }, []);
+  }, [desktop]);
   function connect(event: FormEvent) {
     event.preventDefault();
-    void connectWithToken(token);
+    void action('Connecting', () => connectClient(new Api(token.trim())));
   }
   async function match(event: FormEvent) {
     event.preventDefault();
@@ -479,6 +504,12 @@ export function App() {
     setJobs(previous => previous.map(job => job.id === id ? changed : job));});}
   async function showLog(job:Job) {if(!api)return;await action('Loading log',async()=>{const result=await api.request<{text:string}>(`/api/jobs/${job.id}/log`);setLog({title:basename(job.output_path),text:result.text||'(No process log is available for this job.)'});});}
 
+  if ((!api || !config) && desktop) return <main className="desktop-startup">
+    <img src={logo} alt="" width="64" height="64" />
+    <h1>{error ? 'BatchMuxer could not start' : 'Starting BatchMuxer'}</h1>
+    {error && <><p role="alert">{error}</p><p>Reopen BatchMuxer to retry.</p></>}
+  </main>;
+
   if (!api || !config) return <main className="connect-page">
     <div className="connect-brand"><img src={logo} alt="" width="48" height="48" /><strong>BatchMuxer</strong></div>
     <div className="connect-card">
@@ -495,12 +526,13 @@ export function App() {
   </main>;
 
   return <WorkspaceFrame
-    view={view} onNavigate={navigate} onRefresh={() => { setQueueReconnect(value => value + 1); void action('Refreshing', () => refresh(api)); }}
+    desktop={!!desktop} view={view} onNavigate={navigate} onRefresh={() => { setQueueReconnect(value => value + 1); void action('Refreshing', () => refresh(api)); }}
     onDisconnect={disconnect} onNew={newSettings} onImport={() => settingsFile.current?.click()}
     onExport={exportSettings}
     busy={!!busy} batchName={inputPaths.length || name.trim() || stagedSources.length ? batchName : undefined} destination={outputDir}
     onDestination={setDestination} onReview={() => navigate(plan ? 'review' : 'output')}
-    onBrowse={() => { navigate('sources'); setBrowser('sources'); }} onBrowseDestination={() => setBrowser('destination')}
+    onBrowse={() => { navigate('sources'); chooseLocation('sources'); }}
+    onAddFolder={() => { navigate('sources'); chooseLocation('folder'); }} onBrowseDestination={() => chooseLocation('destination')}
     readiness={issues.length ? 'Matching needs review' : plan?.approval ? 'Plan approved' : plan ? 'Ready for approval' : sourcesChanged ? 'Sources need inspection' : inspection ? 'Sources inspected' : 'Add sources'}
     warnings={issues.length} episodeCount={inspection?.session.kind === 'series' ? inspection.matches.groups.length : null}
     sourceCount={inspection?.session.sources.length ?? 0} activeJobs={activeJobs}
@@ -515,7 +547,7 @@ export function App() {
           if (file) void importSettings(file);
         }} />
       {view === 'sources' && <><div className="columns source-workspace">
-        <Panel title="Local files and directories">
+        <Panel title={desktop ? 'Batch inputs' : 'Server files and directories'}>
           <form className="form" onSubmit={match}>
             <Field label="Batch title"><input value={name} placeholder={defaultName || 'Use source name'}
               onChange={event => { setName(event.target.value); changeSources(); }} /></Field>
@@ -524,13 +556,24 @@ export function App() {
               {(['movie', 'series'] as Kind[]).map(mode => <button key={mode} type="button" aria-pressed={kind === mode}
                 onClick={() => { if (mode !== kind) { setKind(mode); changeSources(); } }}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}
             </div>
-            <Field label="Media paths" hint="Enter one file or directory path per line.">
+            {desktop ? <div className="table-wrap native-inputs"><table aria-label="Selected media">
+              <thead><tr><th>Input</th><th>Location</th><th>Action</th></tr></thead>
+              <tbody>{inputPaths.map(path => <tr key={path}>
+                <td>{basename(path.replace(/[\\/]+$/, '')) || path}</td><td title={path}>{path}</td>
+                <td><button type="button" aria-label={`Remove ${path}`} onClick={() => {
+                  setPaths(inputPaths.filter(input => input !== path).join('\n'));
+                  changeSources();
+                }}>Remove</button></td>
+              </tr>)}</tbody>
+            </table>{!inputPaths.length && <p className="empty">Choose files or a folder to start the batch.</p>}</div> :
+            <Field label="Media paths" hint="Enter one server-side file or directory path per line.">
               <textarea rows={6} value={paths} onChange={event => { setPaths(event.target.value); changeSources(); }} />
-            </Field>
+            </Field>}
             <label className="check-row"><input type="checkbox" checked={recursive} onChange={event => { setRecursive(event.target.checked); changeSources(); }} /> Scan subdirectories</label>
             <div className="row-actions">
-              <button type="button" onClick={() => setBrowser('sources')}>Browse files or directories</button>
-              <button className="primary" disabled={!!busy || (!linePaths(paths).length && !stagedSources.length)}>Inspect &amp; match</button>
+              <button type="button" disabled={!!busy} onClick={() => chooseLocation('sources')}>{desktop ? 'Add files…' : 'Browse server files or directories'}</button>
+              {desktop && <button type="button" disabled={!!busy} onClick={() => chooseLocation('folder')}>Add folder…</button>}
+              <button className="primary" disabled={!!busy || (!inputPaths.length && !stagedSources.length)}>Inspect &amp; match</button>
             </div>
           </form>
           {stagedSources.length > 0 && <div className="table-wrap">
@@ -563,6 +606,7 @@ export function App() {
             <Field label={acqMode === 'archive' ? 'Archive path' : 'Direct media or archive URL'}>
               <input value={acqSource} onChange={event => setAcqSource(event.target.value)} required />
             </Field>
+            {acqMode === 'archive' && <button type="button" disabled={!!busy} onClick={() => chooseLocation('archive')}>{desktop ? 'Open archive…' : 'Browse server archives'}</button>}
             {acqMode === 'url' && <>
               <Field label="Destination filename"><input value={filename} onChange={event => setFilename(event.target.value)} required /></Field>
               <label className="check-row"><input type="checkbox" checked={networkConsent} onChange={event => setNetworkConsent(event.target.checked)} /> Authorize download</label>
@@ -570,7 +614,7 @@ export function App() {
               {!config.allow_network && <p className="muted">Network acquisition is disabled in the service configuration.</p>}
             </>}
             <Field label="Staging directory"><input value={workspace} onChange={event => setWorkspace(event.target.value)} required /></Field>
-            <div className="row-actions"><button disabled={!!busy || (acqMode === 'url' && (!config.allow_network || !networkConsent))}>
+            <div className="row-actions"><button type="button" disabled={!!busy} onClick={() => chooseLocation('staging')}>{desktop ? 'Choose staging folder…' : 'Browse server staging folders'}</button><button disabled={!!busy || (acqMode === 'url' && (!config.allow_network || !networkConsent))}>
               {acqMode === 'archive' ? 'Extract archive' : 'Download'}
             </button></div>
           </form>
@@ -608,8 +652,8 @@ export function App() {
       </Panel> : <>
         <Issues issues={issues}/>
         <TrackWorkspace key={inspection.session.id} inspection={inspection} reference={groupIndex} choices={choices} preview={preview ?? null}
-          attachments={<AttachmentsWorkspace attachments={externalAttachments} onChange={updateAttachments} onBrowse={() => setBrowser('attachments')} />}
-          catalog={catalog} onAddSources={() => { navigate('sources'); setBrowser('sources'); }}
+          attachments={<AttachmentsWorkspace attachments={externalAttachments} onChange={updateAttachments} onBrowse={() => chooseLocation('attachments')} />}
+          catalog={catalog} onAddSources={() => { navigate('sources'); chooseLocation('sources'); }}
           onReference={index => { initGroup(inspection, index); resetSelection(); }} onToggle={toggleChoice}
           onEdit={updateChoices} onReorder={reorderChoice} onUseOnly={tracks => {
             setChoices(previous => Object.fromEntries(tracks.map(({ path, track }) => {
@@ -678,15 +722,17 @@ export function App() {
         <QueueWorkspace jobs={jobs} busy={!!busy} onCancel={job => void cancelJob(job.id)} onLog={job => void showLog(job)} />
         <AcquisitionJobs jobs={acquisitionJobs} onUse={useAcquisition} onExtract={extractArchive} onCancel={cancelAcquisition} />
       </>}
-      {browser && <ServerBrowser api={api} foldersOnly={browser === 'destination'} onClose={() => setBrowser(null)}
+      {browser && <ServerBrowser api={api} foldersOnly={browser === 'destination' || browser === 'staging'}
+        filesOnly={browser === 'attachments' || browser === 'archive'} single={browser === 'archive'} onClose={() => setBrowser(null)}
         onSelect={selected => {
-          if (browser === 'destination') setDestination(selected[0]);
-          else if (browser === 'attachments') addAttachments(selected);
-          else addPaths(selected);
+          applyLocations(browser, selected);
           setBrowser(null);
         }} />}
     {log&&<div className="modal-backdrop" onClick={()=>setLog(null)}><section className="modal" role="dialog" aria-modal="true" aria-label="Job log" onClick={e=>e.stopPropagation()}><div className="panel-head"><h2>{log.title} · Log</h2><button className="icon-button" aria-label="Close log" onClick={()=>setLog(null)}>×</button></div><pre>{log.text}</pre></section></div>}
   </WorkspaceFrame>;
 }
 const rootElement=document.getElementById('root');
-if(rootElement) createRoot(rootElement).render(<StrictMode><App/></StrictMode>);
+if (rootElement) {
+  applyTheme(readTheme());
+  createRoot(rootElement).render(<StrictMode><App/></StrictMode>);
+}

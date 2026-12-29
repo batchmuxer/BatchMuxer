@@ -23,7 +23,8 @@
     <aside class="contents">
       <nav aria-label="On this page">
         <a href="#install">Install or extract</a>
-        <a href="#first-batch">Make your first MKV</a>
+        <a href="#interfaces">Desktop and WebUI</a>
+        <a href="#first-batch">Run your first batch</a>
         <a href="#series">Configure a series</a>
         <a href="#tracks">Tracks and extraction</a>
         <a href="#metadata">Metadata and naming</a>
@@ -36,7 +37,7 @@
     </aside>
     <main id="main">
       <h1>BatchMuxer guide</h1>
-      <p class="intro">Combine video, audio, subtitles, and attachments into Matroska files. Process a single movie or a series of episodes while keeping your original media intact.</p>
+      <p class="intro">Configure tracks once, apply them across a series, and review the outputs before they enter the queue. Use the same workflow to assemble MKVs, extract tracks, or convert audio in bulk.</p>
       <p>BatchMuxer copies video as-is. Audio can be copied or encoded by FFmpeg. MKVToolNix assembles the final MKV. This website is the documentation. The application runs on your own machine.</p>
 
       <section id="install">
@@ -68,18 +69,32 @@ Get-Command aria2c, 7z</code></pre>
         </details>
       </section>
 
+      <section id="interfaces">
+        <h2>Desktop and WebUI</h2>
+        <p>Both interfaces start in dark mode and remember your theme choice. Use <strong>Light theme</strong> in the toolbar to switch.</p>
+        <h3>Desktop</h3>
+        <p>Launch the native application. Its local backend starts automatically. The desktop workspace has a File menu, a horizontal work area, and a destination field at the bottom of the window.</p>
+        <ul>
+          <li>Choose <strong>Add files…</strong> to select multiple files in the system dialog. Use <strong>Add folder…</strong> to scan a directory. Choose whether to scan its subdirectories.</li>
+          <li>The Input table shows your selected paths. Remove rows to update the batch. Attachments, archive inputs, staging, and the destination each have their own picker.</li>
+          <li>Use the native pickers to open media on other drives or in existing folders. Selecting a file grants access to that file. Selecting a folder grants access to its contents. BatchMuxer remembers selections in its local app state.</li>
+        </ul>
+        <p>Portable desktop data stays in <code>state/</code> beside the launcher. Installed builds keep it in the platform’s app-data directory. Store media and outputs separately from that state.</p>
+        <h3>WebUI</h3>
+        <p>Start the browser bundle or a server, open its URL, and paste the configured access token. Use <strong>Browse server files or directories</strong> or enter one server-side path per line. The browser displays files on the host and in its configured media roots, including remote or Docker paths where applicable.</p>
+        <p>To change the server roots, stop the backend and set <code>BATCHMUXER_ROOTS</code> before starting again. Separate paths with a colon on Linux or a semicolon on Windows. The archive, staging, attachment and destination dialogs browse the same authorized server locations.</p>
+      </section>
+
       <section id="first-batch">
-        <h2>Make your first MKV</h2>
-        <p>Start with one movie file you’re authorized to use. Portable builds use the <code>media/</code> folder beside the launcher and put their job data in <code>state/</code>. Installed builds use <strong>BatchMuxer Media</strong> in your home folder.</p>
+        <h2>Run your first batch</h2>
+        <p>Start with a small set of authorized media. Pick two episodes and companion streams to try batch inheritance, or use Movie to process one film.</p>
         <ol>
-          <li>Open <strong>Input</strong>, select <strong>Movie</strong>, and enter a batch title.</li>
+          <li>Open <strong>Input</strong>, select <strong>Series</strong> or <strong>Movie</strong>, and enter a batch title.</li>
           <li>Add a file or folder and select <strong>Inspect &amp; match</strong>.</li>
           <li>Open <strong>Tracks</strong>. Choose which streams to keep and drag included rows to set their order.</li>
           <li>Choose a destination in <strong>Output</strong>. Use <strong>Matroska file</strong> for your first batch.</li>
           <li>Review the output path and track settings before you approve and enqueue the job.</li>
         </ol>
-        <h3>Using files already on the machine</h3>
-        <p>Choose <strong>Browse server media</strong> to select files under an authorized root. In the WebUI these are paths on the machine running BatchMuxer. To authorize other folders, stop the backend and set <code>BATCHMUXER_ROOTS</code> before launching again. Use a colon between paths on Linux and a semicolon on Windows. Store the service database outside all media roots.</p>
         <h3>Archives and direct URLs</h3>
         <p>Use <strong>Extract archive</strong> for a local archive. For a direct download URL, set <code>BATCHMUXER_ALLOW_NETWORK=1</code> when starting the service and grant consent when submitting the acquisition. Select <strong>Extract after download</strong> for an archive URL. Follow the task in <strong>Queue</strong>, then use <strong>Add staged sources</strong>.</p>
       </section>
@@ -168,7 +183,7 @@ docker compose logs -f</code></pre>
         <h2>Troubleshooting</h2>
         <dl>
           <dt>A media tool is missing</dt><dd>Check <strong>Input → Media tools</strong>. Extract the full portable archive or put the named executable on <code>PATH</code> for an installed build.</dd>
-          <dt>File path rejected</dt><dd>Select a file inside the service's configured media roots and use its real path. For Docker, use the path inside the container.</dd>
+          <dt>File path rejected</dt><dd>On Desktop, use the native picker to grant access to the file or folder. On the WebUI, use a path inside a configured server root. For Docker, use the path inside the container.</dd>
           <dt>Output collision or changed input</dt><dd>Choose a fresh destination for collisions. Reinspect changed input and approve the newly resolved batch.</dd>
           <dt>The GUI closed, but the backend is still running</dt><dd>Check the existing backend before launching a second one against the same state. Give active jobs time to finish before stopping it for an upgrade.</dd>
           <dt>Windows portable startup</dt><dd>Extract all files into a writable folder with WebView2 available. Keep the executable, <code>PORTABLE</code> marker, and <code>batchmuxer-runtime/</code> together. Startup logs are in <code>state/</code>.</dd>

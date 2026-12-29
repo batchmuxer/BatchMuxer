@@ -1,8 +1,8 @@
 export class Api {
   readonly token: string;
-  constructor(token: string) { this.token = token; }
+  constructor(token: string, private readonly origin = '') { this.token = token; }
   async request<T>(path: string, data?: unknown): Promise<T> {
-    const response = await fetch(path, {
+    const response = await fetch(this.origin + path, {
       method: data === undefined ? 'GET' : 'POST',
       headers: {'Authorization': `Bearer ${this.token}`, ...(data !== undefined ? {'Content-Type': 'application/json'} : {})},
       ...(data !== undefined ? {body: JSON.stringify(data)} : {}),
@@ -17,7 +17,7 @@ export class Api {
     return result as T;
   }
   async events<T>(path: string, signal: AbortSignal, receive: (snapshot: T) => void): Promise<void> {
-    const response = await fetch(path, { headers: { Authorization: `Bearer ${this.token}` }, signal, cache: 'no-store' });
+    const response = await fetch(this.origin + path, { headers: { Authorization: `Bearer ${this.token}` }, signal, cache: 'no-store' });
     if (!response.ok || !response.body || !response.headers.get('Content-Type')?.startsWith('text/event-stream'))
       throw new Error(`Queue connection failed (HTTP ${response.status})`);
     const reader = response.body.getReader();

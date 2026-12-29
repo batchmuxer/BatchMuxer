@@ -1,78 +1,67 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod picker;
 
-use std::net::{SocketAddr, TcpStream};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::thread;
-use std::time::{Duration, Instant};
-use tauri::{Manager, Url};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
-fn development_backend() -> std::io::Result<()> {
-    if backend::healthy(8000, None) {
-        return Ok(());
+#[derive(Default)]
+struct Desktop {
+    connection: OnceLock<Result<backend::Connection, String>>,
+    picking: tauri::async_runtime::Mutex<()>,
+}
+
+fn local_window(window: &WebviewWindow) -> Result<(), String> {
+    let url = window.url().map_err(|error| error.to_string())?;
+    let local = matches!((url.scheme(), url.host_str()),
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost")));
+    if window.label() == "main" && local && url.port().is_none() {
+        Ok(())
+    } else {
+        Err("This action requires the BatchMuxer desktop window.".into())
     }
-    let addr = SocketAddr::from(([127, 0, 0, 1], 8000));
-    if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
-        return Err(std::io::Error::other("Port 8000 is occupied by another service."));
-    }
-    let executable = std::env::var_os("BATCHMUXER_SERVER_EXECUTABLE")
-        .unwrap_or_else(|| "batchmuxer-server".into());
-    let mut child = Command::new(executable).args(["--host", "127.0.0.1", "--port", "8000"])
-        .stdin(Stdio::null()).spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline && child.try_wait()?.is_none() {
-        if backend::healthy(8000, None) {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(std::io::Error::other("The development backend did not become ready."))
+}
+
+#[tauri::command]
+async fn desktop_connect(app: AppHandle, window: WebviewWindow) -> Result<backend::Connection, String> {
+    local_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || app.state::<Desktop>().connection.wait().clone())
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn desktop_pick(window: WebviewWindow, state: State<'_, Desktop>, kind: picker::Picker, start: Option<PathBuf>) -> Result<Vec<String>, String> {
+    local_window(&window)?;
+    let connection = state.connection.get().ok_or("BatchMuxer is starting.")?.clone()?;
+    let _picker = state.picking.try_lock().map_err(|_| "A file picker is already open.")?;
+    let paths = picker::choose(window, kind, start).await?;
+    tauri::async_runtime::spawn_blocking(move || connection.grant(paths, kind.directories()))
+        .await.map_err(|error| error.to_string())?
 }
 
 fn main() {
     tauri::Builder::default()
+        .manage(Desktop::default())
+        .invoke_handler(tauri::generate_handler![desktop_connect, desktop_pick])
         .setup(|app| {
             let executable = std::env::current_exe()?;
             let portable = executable.with_file_name("PORTABLE").is_file();
-            let default_media = app.path().home_dir()?.join("BatchMuxer Media");
             let base = if portable {
                 executable.parent().expect("executable has a parent").to_path_buf()
             } else {
                 app.path().app_local_data_dir()?
             };
+            let state = std::env::var_os("BATCHMUXER_DATA_DIR").filter(|path| !path.is_empty())
+                .map(PathBuf::from).unwrap_or_else(|| base.join("state"));
+            let media = if portable { base.join("media") } else { app.path().home_dir()?.join("BatchMuxer Media") };
             let runtime = backend::packaged_runtime(&executable, &app.path().resource_dir()?);
-            let Some(window) = app.get_webview_window("main") else { return Ok(()) };
+            let handle = app.handle().clone();
             thread::spawn(move || {
-                let connection = match runtime {
-                    Some(runtime) => {
-                        let state = std::env::var_os("BATCHMUXER_DATA_DIR").filter(|path| !path.is_empty())
-                            .map(std::path::PathBuf::from).unwrap_or_else(|| base.join("state"));
-                        let media = if portable { base.join("media") } else { default_media };
-                        backend::start(&runtime, &state, &media).map(|(port, token)| (port, Some(token)))
-                    }
-                    None => development_backend().map(|()| (8000, None)),
-                };
-                match connection {
-                    Ok((port, token)) => {
-                        let mut url = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid loopback URL");
-                        if let Some(token) = token {
-                            url.query_pairs_mut().append_pair("desktop-token", &token);
-                            let fragment = url.query().map(str::to_owned);
-                            url.set_query(None);
-                            url.set_fragment(fragment.as_deref());
-                        }
-                        if let Err(error) = window.navigate(url) {
-                            eprintln!("Could not open BatchMuxer: {error}");
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("Could not start BatchMuxer: {error}");
-                        let _ = window.set_title(&format!("BatchMuxer — {error}"));
-                    }
-                }
+                let connection = backend::start(runtime.as_deref(), &state, &media).map_err(|error| error.to_string());
+                let _ = handle.state::<Desktop>().connection.set(connection);
             });
             Ok(())
         })

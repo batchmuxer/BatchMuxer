@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -10,93 +11,137 @@ use std::os::windows::process::CommandExt;
 
 const LOOPBACK: &str = "127.0.0.1";
 
-pub fn healthy(port: u16, token: Option<&str>) -> bool {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
-    let (path, authorization, marker) = match token {
-        Some(value) if !value.is_empty() && !value.contains(['\r', '\n']) => {
-            ("/api/config", format!("Authorization: Bearer {value}\r\n"), "\"roots\":")
+#[derive(Clone, Serialize)]
+pub struct Connection {
+    port: u16,
+    token: String,
+    #[serde(skip)]
+    desktop_key: String,
+}
+
+impl Connection {
+    fn request(&self, head: &str, body: &[u8], timeout: Duration) -> io::Result<String> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        stream.write_all(head.as_bytes())?;
+        stream.write_all(body)?;
+        let mut response = String::new();
+        stream.take(4 * 1024 * 1024).read_to_string(&mut response)?;
+        Ok(response)
+    }
+
+    fn healthy(&self) -> bool {
+        let request = format!(
+            "GET /api/config HTTP/1.1\r\nHost: {LOOPBACK}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+            self.token
+        );
+        self.request(&request, &[], Duration::from_millis(350)).is_ok_and(|response| {
+            response.starts_with("HTTP/1.1 200 ") && response.contains("\"roots\":")
+        })
+    }
+
+    pub fn grant(&self, paths: Vec<PathBuf>, directories: bool) -> Result<Vec<String>, String> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
         }
-        Some(_) => return false,
-        None => ("/health", String::new(), "\"phase\":\"mvp\""),
-    };
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {LOOPBACK}\r\n{authorization}Connection: close\r\n\r\n");
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
+        let body = serde_json::to_vec(&serde_json::json!({ "paths": paths, "directories": directories }))
+            .map_err(|error| error.to_string())?;
+        let head = format!(
+            "POST /api/desktop/selection HTTP/1.1\r\nHost: {LOOPBACK}\r\nAuthorization: Bearer {}\r\nX-BatchMuxer-Desktop-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            self.token, self.desktop_key, body.len()
+        );
+        let response = self.request(&head, &body, Duration::from_secs(8)).map_err(|error| error.to_string())?;
+        let (_, payload) = response.split_once("\r\n\r\n").ok_or("The backend returned an incomplete response.")?;
+        if !response.starts_with("HTTP/1.1 200 ") {
+            let detail = serde_json::from_str::<serde_json::Value>(payload).ok()
+                .and_then(|value| value["detail"].as_str().map(str::to_owned));
+            return Err(detail.unwrap_or_else(|| "The backend could not open the selected locations.".into()));
+        }
+        serde_json::from_str(payload).map_err(|error| error.to_string())
     }
-    let mut response = String::new();
-    let _ = stream.take(16384).read_to_string(&mut response);
-    response.starts_with("HTTP/1.1 200 ") && response.contains(marker)
 }
 
-fn token_from(state: &Path) -> Option<String> {
-    std::env::var("BATCHMUXER_TOKEN").ok().filter(|token| !token.is_empty())
-        .or_else(|| fs::read_to_string(state.join("access-token")).ok())
-        .map(|token| token.trim().to_owned())
+fn credentials(state: &Path, port: u16) -> Option<Connection> {
+    let token = std::env::var("BATCHMUXER_TOKEN").ok().filter(|token| !token.is_empty())
+        .or_else(|| fs::read_to_string(state.join("access-token")).ok())?;
+    let desktop_key = fs::read_to_string(state.join("desktop-key")).unwrap_or_default();
+    let token = token.trim();
+    let desktop_key = desktop_key.trim();
+    if token.is_empty() || token.contains(['\r', '\n']) || desktop_key.contains(['\r', '\n']) {
+        return None;
+    }
+    Some(Connection { port, token: token.to_owned(), desktop_key: desktop_key.to_owned() })
 }
 
-fn existing(state: &Path, release: &str) -> io::Result<Option<(u16, String)>> {
-    let mut info = String::new();
-    if let Ok(value) = fs::read_to_string(state.join("desktop-service")) {
-        info = value;
-    }
+fn existing(state: &Path, release: &str) -> io::Result<Option<Connection>> {
+    let info = fs::read_to_string(state.join("desktop-service")).unwrap_or_default();
     let mut fields = info.lines();
     let Some(port) = fields.next().and_then(|value| value.parse::<u16>().ok()) else {
         return Ok(None);
     };
-    let Some(token) = token_from(state).filter(|token| healthy(port, Some(token))) else {
+    let Some(connection) = credentials(state, port).filter(Connection::healthy) else {
         return Ok(None);
     };
-    if fields.next() != Some(release) {
-        return Err(io::Error::other("A previous release is using the state directory. Stop its service before launching the update."));
+    if fields.next() != Some(release) || connection.desktop_key.is_empty() {
+        return Err(io::Error::other("A previous release is using the state directory. Stop its backend before launching this update."));
     }
-    Ok(Some((port, token)))
+    Ok(Some(connection))
 }
 
-pub fn start(runtime: &Path, state: &Path, media: &Path) -> io::Result<(u16, String)> {
-    let release = fs::read_to_string(runtime.join("VERSION"))?;
-    if let Some(connection) = existing(state, release.trim())? {
+fn backend_command(runtime: Option<&Path>) -> Command {
+    if let Some(runtime) = runtime {
+        #[cfg(windows)]
+        let mut command = Command::new(runtime.join("python/python.exe"));
+        #[cfg(not(windows))]
+        let mut command = Command::new(runtime.join("bin/python"));
+        #[cfg(windows)]
+        command.arg("-I");
+        command.arg(runtime.join("launch.py")).args(["--no-open", "--quiet"]);
+        command
+    } else {
+        let executable = std::env::var_os("BATCHMUXER_SERVER_EXECUTABLE")
+            .unwrap_or_else(|| "batchmuxer-server".into());
+        let mut command = Command::new(executable);
+        command.args(["--host", LOOPBACK]);
+        command
+    }
+}
+
+pub fn start(runtime: Option<&Path>, state: &Path, media: &Path) -> io::Result<Connection> {
+    let release = match runtime {
+        Some(runtime) => fs::read_to_string(runtime.join("VERSION"))?.trim().to_owned(),
+        None => "desktop-development".to_owned(),
+    };
+    if let Some(connection) = existing(state, &release)? {
         return Ok(connection);
     }
     fs::create_dir_all(state)?;
     let reservation = TcpListener::bind((LOOPBACK, 0))?;
     let port = reservation.local_addr()?.port();
-
+    let mut command = backend_command(runtime);
     #[cfg(windows)]
-    let python = {
-        let mut command = Command::new(runtime.join("python/python.exe"));
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        command.arg("-I");
-        command
-    };
-    #[cfg(not(windows))]
-    let python = Command::new(runtime.join("bin/python"));
-
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     let child_log = File::create(state.join(format!("launcher-{}.log", std::process::id())))?;
-    let mut command = python;
-    command.arg(runtime.join("launch.py"))
-        .args(["--no-open", "--quiet", "--port", &port.to_string(), "--state-dir"])
-        .arg(state)
+    command.args(["--desktop", "--port", &port.to_string()])
+        .env("BATCHMUXER_DATA_DIR", state)
         .stdin(Stdio::null()).stdout(child_log.try_clone()?).stderr(child_log);
     if std::env::var_os("BATCHMUXER_ROOTS").is_none_or(|roots| roots.is_empty()) {
         fs::create_dir_all(media)?;
-        command.arg("--media-dir").arg(media);
+        command.env("BATCHMUXER_ROOTS", media);
     }
     drop(reservation);
     let mut child = command.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if let Some(token) = token_from(state).filter(|token| healthy(port, Some(token))) {
-            fs::write(state.join("desktop-service"), format!("{port}\n{release}"))?;
-            return Ok((port, token));
+        if let Some(connection) = credentials(state, port).filter(|connection| !connection.desktop_key.is_empty() && connection.healthy()) {
+            fs::write(state.join("desktop-service"), format!("{port}\n{release}\n"))?;
+            return Ok(connection);
         }
         if child.try_wait()?.is_some() {
             for _ in 0..10 {
-                if let Some(connection) = existing(state, release.trim())? {
+                if let Some(connection) = existing(state, &release)? {
                     return Ok(connection);
                 }
                 thread::sleep(Duration::from_millis(100));
@@ -107,7 +152,7 @@ pub fn start(runtime: &Path, state: &Path, media: &Path) -> io::Result<(u16, Str
     }
     let _ = child.kill();
     let _ = child.wait();
-    Err(io::Error::other(format!("The bundled backend did not start. See the launcher log in {}.", state.display())))
+    Err(io::Error::other(format!("The desktop backend did not start. See the launcher log in {}.", state.display())))
 }
 
 pub fn packaged_runtime(executable: &Path, resources: &Path) -> Option<PathBuf> {

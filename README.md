@@ -2,7 +2,7 @@
 
 <img src="logo.png" alt="BatchMuxer logo" width="80" height="80">
 
-BatchMuxer assembles movies and series into MKV files, or extracts selected audio and subtitles into separate files. It runs locally on Linux and Windows. Video is always copied, and you can choose whether to copy or encode audio. BatchMuxer preserves your sources and asks you to review and approve the exact outputs before processing.
+BatchMuxer is a local batch media authoring tool for Linux and Windows. Set up tracks on a reference episode, apply those choices across a series, and review the entire batch before it enters the queue. Use it to assemble MKVs, extract subtitles or audio, and convert audio across many files. A single movie works with the same tools. Video is always copied, and your original files stay intact.
 
 [Full documentation](https://batchmuxer.github.io/BatchMuxer/) · [Local documentation source](docs/index.html) · [Build downloads](https://github.com/batchmuxer/BatchMuxer/actions/workflows/desktop.yml)
 
@@ -20,26 +20,35 @@ The **portable** edition includes FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip 
 - **Linux** uses the host's GTK 3 and WebKitGTK 4.1. For the installer, put FFmpeg and MKVToolNix on `PATH`. On Ubuntu 24.04, the packages are `ffmpeg` and `mkvtoolnix`. Aria2 and 7-Zip are optional for URL and archive workflows.
 - **Windows** uses Microsoft Edge WebView2. For the installer, add the directories containing `ffmpeg.exe`, `ffprobe.exe`, `mkvmerge.exe`, and `mkvextract.exe` to `PATH`. Add `aria2c.exe` and `7z.exe` if you use downloads or archives. Restart the BatchMuxer backend after changing `PATH`. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
-## 2. Add your media
+## 2. Choose Desktop or WebUI
 
-Portable editions use the `media` folder beside the launcher and store their data in `state`. Installed editions create **BatchMuxer Media** in your home folder. Put a copy of an authorized source file there for your first run, or set `BATCHMUXER_ROOTS` before starting BatchMuxer to authorize existing folders. Separate multiple folders with `:` on Linux and `;` on Windows.
+| Interface | Sign-in | File selection |
+| --- | --- | --- |
+| Desktop | Opens its local workspace automatically | **Add files…** opens the OS multi-file dialog. **Add folder…** opens the folder picker. Use the native pickers for output, attachments, and archives as well. |
+| WebUI | Enter the service's access token | Browse authorized directories on the machine running BatchMuxer, or enter a server-side path. Configure those directories with `BATCHMUXER_ROOTS`. |
 
-1. Open **Input**, select **Movie** for one film or **Series** for episodes, and add files or a folder.
-2. Choose **Inspect & match**. Review matching issues for a series. Episode filenames like `Demo.S01E01.mkv` help BatchMuxer group sources.
-3. Open **Tracks**. Check the tracks you want to keep and drag them into output order. For a series, select a reference episode and review exceptions for other episodes. Add fonts or other attachments below the track table.
-4. Open **Output**, choose a destination, and review the generated filenames. Choose **Matroska file** for an MKV, or **Standalone audio and subtitle files** for individual tracks.
-5. Choose **Review outputs**, read the paths and track choices, then approve and enqueue. Follow progress in **Queue**.
+The desktop pickers let you select your existing media in place. Each pick grants the local backend access to that file or folder. BatchMuxer remembers those locations beside its job state. Portable editions keep state in `state/` beside the launcher, while installed editions store it in the platform’s app-data directory.
+
+Both interfaces start in dark mode. Use **Light theme** in the toolbar to switch. BatchMuxer remembers your choice.
+
+## 3. Run your first batch
+
+1. Open **Input**. Select **Series** to process episodes, or **Movie** for a single film. Add the video and any companion audio or subtitles.
+2. Choose **Inspect & match**. Episode filenames like `Demo.S01E01.mkv` help group sources. Resolve any matching issues before proceeding.
+3. Open **Tracks**. Select a reference episode for a series. Keep and reorder the tracks you want, choose audio processing, and add per-episode overrides or attachments as needed.
+4. Open **Output**. Choose **Matroska file** for one MKV per episode or **Standalone audio and subtitle files** to extract individual tracks. Pick a destination and check the generated filenames.
+5. Choose **Review outputs**, confirm the exact paths and settings, then approve and enqueue. Follow each item in **Queue** for progress, cancellation, and logs.
 
 To name series outputs, try `{series} {episode_label} - {episode_title}`. Edit the title lookup values in **Metadata**. You can define track names, container titles, and embedded tags separately. **File → Export settings** saves an editable JSON file, which you can reopen using **Import settings**.
 
-## 3. If something goes wrong
+## 4. If something goes wrong
 
 - **Missing media tool** — Open **Input → Media tools**. In a portable build, confirm the whole runtime was extracted. In an installed build, check the tools on `PATH` and restart BatchMuxer.
-- **Path outside authorized roots** — Use the default media folder or configure `BATCHMUXER_ROOTS` before launching the backend. Keep service state outside media roots.
+- **Location rejected** — On Desktop, select it with the appropriate native picker. In the WebUI, select a server path inside a configured root. Keep media and outputs outside the service state directory.
 - **Output already exists** — Choose a fresh filename or destination and review the new plan.
 - **Stopping the app** — Closing a desktop window or browser tab leaves the backend running. In a terminal running the Python service, press **Ctrl+C** to shut it down cleanly.
 
-The [full guide](https://batchmuxer.github.io/BatchMuxer/) covers subtitles, audio conversion, TVmaze, command-line approval, Docker, and local development.
+The full guide covers [Desktop and WebUI setup](https://batchmuxer.github.io/BatchMuxer/#interfaces), [series matching and per-episode overrides](https://batchmuxer.github.io/BatchMuxer/#series), [track extraction and audio encoding](https://batchmuxer.github.io/BatchMuxer/#tracks), [metadata and TVmaze](https://batchmuxer.github.io/BatchMuxer/#metadata), [command-line approval](https://batchmuxer.github.io/BatchMuxer/#cli), and [Docker deployment](https://batchmuxer.github.io/BatchMuxer/#server).
 
 ## Development and publishing
 

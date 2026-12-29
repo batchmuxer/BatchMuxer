@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import logo from './assets/batchmuxer-logo.png';
+import { applyTheme, readTheme } from './theme';
 
 export const workspaces = [
   ['sources', 'Sources'], ['matching', 'Matching'],
@@ -29,13 +30,15 @@ function ToolIcon({ icon }: { icon: typeof tools[number][2] }) {
     strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[icon]} /></svg>;
 }
 
-export function WorkspaceFrame({ view, onNavigate, onRefresh, onDisconnect, onBrowse, onNew, onImport, onExport, busy, batchName, destination,
+export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, busy, batchName, destination,
   onDestination, onReview, onBrowseDestination, readiness, warnings, episodeCount, sourceCount, activeJobs, children }: {
+    desktop: boolean;
     view: View;
     onNavigate: (view: View) => void;
     onRefresh: () => void;
     onDisconnect: () => void;
     onBrowse: () => void;
+    onAddFolder: () => void;
     onNew: () => void;
     onImport: () => void;
     onExport: () => void;
@@ -58,10 +61,10 @@ export function WorkspaceFrame({ view, onNavigate, onRefresh, onDisconnect, onBr
     if (inMultiplexer) setLastMultiplexer(view);
   }, [view, inMultiplexer]);
 
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => window.localStorage.getItem('batchmuxer-theme') === 'dark' ? 'dark' : 'light');
+  const [theme, setTheme] = useState(readTheme);
 
   useEffect(() => {
-    window.localStorage.setItem('batchmuxer-theme', theme);
+    applyTheme(theme);
   }, [theme]);
 
   useEffect(() => {
@@ -85,35 +88,43 @@ export function WorkspaceFrame({ view, onNavigate, onRefresh, onDisconnect, onBr
     action();
   }
 
-  return <div className="workspace-frame" data-theme={theme}>
+  return <div className={`workspace-frame${desktop ? ' desktop-workspace' : ''}`} data-theme={theme}>
     <header className="workspace-chrome">
       <div className="menu-bar">
         <strong className="utility-brand"><img src={logo} alt="" width="24" height="24" />BatchMuxer</strong>
         <details className="workspace-menu"><summary>File</summary><div className="menu-items">
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onNew)}>New</button>
+          {desktop && <>
+            <button type="button" disabled={busy} onClick={event => fromMenu(event, onBrowse)}>Add files…</button>
+            <button type="button" disabled={busy} onClick={event => fromMenu(event, onAddFolder)}>Add folder…</button>
+          </>}
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onImport)}>Import settings…</button>
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onExport)}>Export settings…</button>
-          <button type="button" disabled={busy} onClick={event => fromMenu(event, onRefresh)}>Refresh from service</button>
-          <button type="button" disabled={busy} onClick={event => fromMenu(event, onDisconnect)}>Disconnect</button>
+          <button type="button" disabled={busy} onClick={event => fromMenu(event, onRefresh)}>{desktop ? 'Refresh tools and queue' : 'Refresh from service'}</button>
+          {!desktop && <button type="button" disabled={busy} onClick={event => fromMenu(event, onDisconnect)}>Disconnect</button>}
         </div></details>
-        <details className="workspace-menu"><summary>Multiplexer</summary><div className="menu-items">
+        {!desktop && <details className="workspace-menu"><summary>Multiplexer</summary><div className="menu-items">
           <button type="button" onClick={event => fromMenu(event, onBrowse)}>Add files or directories</button>
           <button type="button" onClick={event => fromMenu(event, () => onNavigate('sources'))}>Manage sources</button>
-        </div></details>
+        </div></details>}
         <div className="spacer" />
         <button type="button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? 'Dark theme' : 'Light theme'}</button>
       </div>
     </header>
     <div className="workspace-body">
-      <nav className="tool-rail" aria-label="Workspaces">
+      {!desktop && <nav className="tool-rail" aria-label="Workspaces">
         {tools.map(([key, label, icon]) => <button key={key} type="button"
           aria-current={(key === 'tracks' ? inMultiplexer : view === key) ? 'page' : undefined}
           onClick={() => onNavigate(key === 'tracks' ? lastMultiplexer : key)}>
           <ToolIcon icon={icon} /><span>{label}</span>
         </button>)}
-      </nav>
+      </nav>}
       <main className="workspace-main">
-        {inMultiplexer && <nav className="workspace-nav" aria-label="Multiplexer tabs">
+        {desktop && <nav className="workspace-nav" aria-label="Batch workspaces">
+          {workspaces.map(([key, label]) => <button key={key} type="button" aria-current={view === key ? 'page' : undefined}
+            onClick={() => onNavigate(key)}>{key === 'sources' ? 'Input' : key === 'tracks' ? 'Tracks' : label}</button>)}
+        </nav>}
+        {!desktop && inMultiplexer && <nav className="workspace-nav" aria-label="Multiplexer tabs">
           {multiplexerTabs.map(([key, label]) => <button key={key} type="button" aria-current={view === key ? 'page' : undefined}
             onClick={() => onNavigate(key)}>{label}</button>)}
         </nav>}

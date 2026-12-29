@@ -1,9 +1,9 @@
 // DOM integration. The optional real-service test runs against an isolated backend.
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../src/main';
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.removeItem('batchmuxer-theme'); });
 
 const ok = (value: unknown) => new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 describe('BatchMuxer app', () => {
@@ -20,6 +20,9 @@ describe('BatchMuxer app', () => {
     fireEvent.click(screen.getByRole('button',{name:'Connect',exact:true}));
     await screen.findByRole('heading',{name:'Sources'});
     expect(container.querySelector('.utility-brand img')?.getAttribute('src')).toBe(logo);
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    fireEvent.click(screen.getByRole('button', { name: 'Light theme' }));
+    expect(localStorage.getItem('batchmuxer-theme')).toBe('light');
     expect(screen.getByLabelText(/Media paths/)).toBeTruthy();
     fireEvent.click(screen.getByText('File', { exact: true }));
     expect(screen.getByRole('button', { name: 'Import settings…' })).toBeTruthy();
@@ -37,6 +40,32 @@ describe('BatchMuxer app', () => {
     fireEvent.change(screen.getByLabelText('Access token'),{target:{value:'wrong'}});
     fireEvent.click(screen.getByRole('button',{name:'Connect',exact:true}));
     expect((await screen.findByRole('alert')).textContent).toContain('Authentication required');
+  });
+
+  test('desktop starts locally and uses native pickers for files, folders and output', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/api/config')) return ok({ roots: ['/media'], workers: 1, allow_network: false });
+      return ok([]);
+    }));
+    const connect = vi.fn().mockResolvedValue({ port: 18803, token: 'test-desktop-token' });
+    const pick = vi.fn().mockResolvedValueOnce(['/outside/A.mkv', '/outside/B.mkv'])
+      .mockResolvedValueOnce(['/other/Series']).mockResolvedValueOnce(['/storage/output']);
+    render(<App desktop={{ connect, pick }} />);
+    expect(screen.getByRole('heading', { name: 'Starting BatchMuxer' })).toBeTruthy();
+    expect(screen.queryByLabelText('Access token')).toBeNull();
+    await screen.findByRole('navigation', { name: 'Batch workspaces' });
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(connect).toHaveBeenCalledTimes(1);
+    const workspace = within(screen.getByRole('main'));
+    fireEvent.click(workspace.getByRole('button', { name: 'Add files…' }));
+    const sources = within(screen.getByRole('table', { name: 'Selected media' }));
+    expect(await sources.findByText('/outside/B.mkv')).toBeTruthy();
+    fireEvent.click(workspace.getByRole('button', { name: 'Add folder…' }));
+    expect(await sources.findByText('/other/Series')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose directory' }));
+    await waitFor(() => expect((screen.getByLabelText('Destination') as HTMLInputElement).value).toBe('/storage/output'));
+    expect(pick.mock.calls.map(([kind]) => kind)).toEqual(['files', 'folder', 'destination']);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   test.skipIf(!process.env.BATCHMUXER_TEST_URL)('real service: inspect, select, approve, enqueue and publish', async () => {

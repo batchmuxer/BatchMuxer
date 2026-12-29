@@ -5,9 +5,11 @@ import { basename } from './types';
 type Entry = { path: string; kind: 'directory' | 'file' };
 type Listing = { path: string | null; parent: string | null; entries: Entry[]; next_offset: number | null };
 
-export function ServerBrowser({ api, foldersOnly, onSelect, onClose }: {
+export function ServerBrowser({ api, foldersOnly, filesOnly = false, single = false, onSelect, onClose }: {
   api: Api;
   foldersOnly: boolean;
+  filesOnly?: boolean;
+  single?: boolean;
   onSelect: (paths: string[]) => void;
   onClose: () => void;
 }) {
@@ -43,8 +45,8 @@ export function ServerBrowser({ api, foldersOnly, onSelect, onClose }: {
 
   function toggle(path: string) {
     setSelected(previous => {
-      const next = new Set(previous);
-      if (next.has(path)) next.delete(path);
+      const next = new Set(single ? [] : previous);
+      if (previous.has(path)) next.delete(path);
       else next.add(path);
       return next;
     });
@@ -53,7 +55,7 @@ export function ServerBrowser({ api, foldersOnly, onSelect, onClose }: {
   const current = listing?.path;
   return <dialog className="server-browser" ref={dialog} onCancel={onClose} aria-labelledby="server-browser-title">
     <div className="panel-head">
-      <h2 id="server-browser-title">{foldersOnly ? 'Choose destination directory' : 'Browse server media'}</h2>
+      <h2 id="server-browser-title">{foldersOnly ? 'Choose a server directory' : 'Browse server media'}</h2>
       <button type="button" onClick={onClose} aria-label="Close browser">×</button>
     </div>
     <div className="browser-toolbar">
@@ -67,8 +69,8 @@ export function ServerBrowser({ api, foldersOnly, onSelect, onClose }: {
       <table>
         <thead><tr>{!foldersOnly && <th scope="col">Use</th>}<th scope="col">Name</th><th scope="col">Type</th></tr></thead>
         <tbody>{listing.entries.map(entry => <tr key={entry.path}>
-          {!foldersOnly && <td><input type="checkbox" checked={selected.has(entry.path)}
-            onChange={() => toggle(entry.path)} aria-label={`Use ${basename(entry.path) || entry.path}`} /></td>}
+          {!foldersOnly && <td>{(!filesOnly || entry.kind === 'file') && <input type="checkbox" checked={selected.has(entry.path)}
+            onChange={() => toggle(entry.path)} aria-label={`Use ${basename(entry.path) || entry.path}`} />}</td>}
           <td>{entry.kind === 'directory'
             ? <button className="link-button" type="button" title={entry.path} onClick={() => browse(entry.path)}>{basename(entry.path) || entry.path}</button>
             : <span title={entry.path}>{basename(entry.path)}</span>}</td>
@@ -81,7 +83,7 @@ export function ServerBrowser({ api, foldersOnly, onSelect, onClose }: {
       {location.offset > 0 && <button type="button" onClick={() => browse(location.path, location.offset - 100)}>Previous page</button>}
       {listing?.next_offset != null && <button type="button" onClick={() => browse(location.path, listing.next_offset!)}>Next page</button>}
       <div className="spacer" />
-      {!foldersOnly && <button type="button" onClick={() => current && onSelect([current])} disabled={!current}>Use current directory</button>}
+      {!foldersOnly && !filesOnly && <button type="button" onClick={() => current && onSelect([current])} disabled={!current}>Use current directory</button>}
       <button type="button" className="primary" disabled={foldersOnly ? !current : !selected.size}
         onClick={() => onSelect(foldersOnly && current ? [current] : [...selected])}>
         {foldersOnly ? 'Use this directory' : `Add selected (${selected.size})`}
