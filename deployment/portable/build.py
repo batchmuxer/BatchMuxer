@@ -24,7 +24,12 @@ from packaging.requirements import Requirement
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LOADER = "ld-linux-x86-64.so.2"
-PORTABLE_REVISION = 4
+PORTABLE_REVISION = 5
+PYTHON_EXCLUDE = shutil.ignore_patterns("__pycache__", "*.pyc", "site-packages", "dist-packages",
+                                        "test", "tests", "ensurepip", "idlelib", "tkinter", "turtledemo",
+                                        "Scripts", "include", "libs", "tcl")
+WINDOWS_TOOLS = {"ffmpeg": ("ffmpeg", "ffprobe"), "mkvtoolnix": ("mkvmerge", "mkvextract"),
+                 "aria2": ("aria2c",), "7zip": ("7z",)}
 
 
 def command(*args: str, cwd: Path = REPO) -> str:
@@ -90,15 +95,18 @@ def write_script(path: Path, program: str) -> None:
     path.chmod(0o755)
 
 
-def notices(bundle: Path, binaries: list[Path], libraries: set[Path], sevenzip: Path) -> None:
+def notices(bundle: Path, binaries: list[Path], libraries: set[Path], sevenzip: Path | None) -> None:
     folder = bundle / "licenses" / "ubuntu"
     folder.mkdir(parents=True)
     paths = sorted(str(path) for path in {*binaries, *libraries})
     query = subprocess.run(["dpkg-query", "-S", *paths], capture_output=True, text=True, check=False)
     packages = {line.split(": ", 1)[0].split(":", 1)[0] for line in query.stdout.splitlines() if ": " in line}
-    for name in sorted(packages | {"python3", "ffmpeg", "mkvtoolnix", "aria2", "libc6", "7zip"}):
+    known = {"python3", "libc6"}
+    if sevenzip is not None:
+        known.update(("ffmpeg", "mkvtoolnix", "aria2", "7zip"))
+    for name in sorted(packages | known):
         copyright_file = Path("/usr/share/doc") / name / "copyright"
-        if name == "7zip" and not copyright_file.is_file():
+        if name == "7zip" and sevenzip is not None and not copyright_file.is_file():
             copyright_file = sevenzip.parent.parent.parent / "share" / "doc" / "7zip" / "copyright"
         if copyright_file.is_file():
             shutil.copyfile(copyright_file, folder / name)
@@ -108,32 +116,35 @@ def notices(bundle: Path, binaries: list[Path], libraries: set[Path], sevenzip: 
         "Binary package\tVersion\tSource package\n" + manifest.stdout, encoding="utf-8")
 
 
-def build_linux(bundle: Path, sevenzip: Path) -> None:
-    tools = {
-        name: Path(shutil.which(name) or "").resolve(strict=True)
-        for name in ("ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "aria2c")
-    }
-    tools["7z"] = sevenzip
-    if any(not path.is_file() for path in tools.values()):
-        raise SystemExit("Install the documented media tools before building the bundle.")
+def build_linux(bundle: Path, sevenzip: Path | None) -> None:
+    tools = {}
+    if sevenzip is not None:
+        for name in ("ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "aria2c"):
+            executable = shutil.which(name)
+            if not executable:
+                raise SystemExit(f"Install {name} to build the portable bundle.")
+            tools[name] = Path(executable).resolve(strict=True)
+        tools["7z"] = sevenzip
     libexec, libraries = bundle / "libexec", bundle / "lib"
     scripts, tool_scripts = bundle / "bin", bundle / "tools"
-    for directory in (libexec, libraries, scripts, tool_scripts):
+    for directory in (libexec, libraries, scripts):
         directory.mkdir(parents=True, exist_ok=True)
+    if tools:
+        tool_scripts.mkdir()
 
     base_python = Path(sys._base_executable).resolve(strict=True)
     stdlib = Path(sysconfig.get_path("stdlib"))
     python_home = bundle / "python"
     target_stdlib = python_home / "lib" / stdlib.name
-    shutil.copytree(stdlib, target_stdlib, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "site-packages", "dist-packages"))
+    shutil.copytree(stdlib, target_stdlib, ignore=PYTHON_EXCLUDE)
     site = target_stdlib / "site-packages"
     site.mkdir()
     binaries = [base_python, *tools.values()]
     shutil.copy2(base_python, libexec / "python")
     for name, source in tools.items():
         shutil.copy2(source, libexec / name)
-    plugin = sevenzip.with_name("7z.so")
-    if plugin.is_file():
+    plugin = sevenzip.with_name("7z.so") if sevenzip is not None else None
+    if plugin is not None and plugin.is_file():
         shutil.copy2(plugin, libexec / "7z.so")
         binaries.append(plugin)
     extensions = copy_python_packages(site)
@@ -147,7 +158,7 @@ def build_linux(bundle: Path, sevenzip: Path) -> None:
     write_script(scripts / "python", script_root +
                  f'export PYTHONHOME="$root/python" PYTHONPATH="$root/python/lib/{stdlib.name}/site-packages"\n'
                  'export PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1\n'
-                 'export PATH="$root/tools:$PATH"\n'
+                 'if [ -d "$root/tools" ]; then export PATH="$root/tools:$PATH"; fi\n'
                  'export SSL_CERT_FILE="${SSL_CERT_FILE:-$root/licenses/ca-certificates.crt}"\n'
                  f'exec "$root/lib/{LOADER}" --inhibit-cache --library-path "$root/lib" '
                  '--argv0 "$root/libexec/python" "$root/libexec/python" "$@"\n')
@@ -163,20 +174,15 @@ def build_linux(bundle: Path, sevenzip: Path) -> None:
 
 def build_windows(bundle: Path, tool_dirs: dict[str, Path]) -> None:
     python = bundle / "python"
-    shutil.copytree(sys.base_prefix, python, ignore=shutil.ignore_patterns(
-        "__pycache__", "*.pyc", "site-packages", "Scripts", "include", "libs",
-    ))
+    shutil.copytree(sys.base_prefix, python, ignore=PYTHON_EXCLUDE)
     if not (python / "python.exe").is_file() or not (python / "Lib").is_dir():
         raise SystemExit("Expected a complete relocatable Windows Python distribution. Use uv-managed Python.")
     copy_python_packages(python / "Lib" / "site-packages")
 
-    groups = {"ffmpeg": ("ffmpeg", "ffprobe"), "mkvtoolnix": ("mkvmerge", "mkvextract"),
-              "aria2": ("aria2c",), "7zip": ("7z",)}
-    for name, tools in groups.items():
-        source = tool_dirs[name]
+    for name, source in tool_dirs.items():
         target = bundle / "tools" / name
         target.mkdir(parents=True)
-        for tool in tools:
+        for tool in WINDOWS_TOOLS[name]:
             candidates = [source / f"{tool}.exe"]
             if tool == "7z":
                 candidates.extend((source / "7za.exe", source / "7zz.exe"))
@@ -205,8 +211,8 @@ def main() -> None:
     parser.add_argument("--sevenzip", type=Path, help="Path to the installed 7-Zip ELF binary")
     parser.add_argument("--out", type=Path, default=REPO / "dist")
     parser.add_argument("--stage", type=Path, help="Stage a runtime in a new directory for the native desktop bundle")
-    windows_groups = ("ffmpeg", "mkvtoolnix", "aria2", "7zip")
-    for name in windows_groups:
+    parser.add_argument("--without-tools", action="store_true", help="Stage a lightweight installer runtime that uses tools on PATH")
+    for name in WINDOWS_TOOLS:
         parser.add_argument(f"--{name}-dir", type=Path, help=f"Directory containing the Windows {name} executables")
     args = parser.parse_args()
     if platform.machine().lower() not in ("x86_64", "amd64"):
@@ -218,8 +224,10 @@ def main() -> None:
 
     if args.stage and args.stage.exists():
         parser.error("the runtime staging directory must be new")
+    if args.without_tools and not args.stage:
+        parser.error("--without-tools requires --stage")
     if sys.platform == "win32":
-        tool_dirs = {name: getattr(args, f"{name}_dir") for name in windows_groups}
+        tool_dirs = {} if args.without_tools else {name: getattr(args, f"{name}_dir") for name in WINDOWS_TOOLS}
         if not args.stage or any(path is None or not path.is_dir() for path in tool_dirs.values()):
             parser.error("Windows staging requires --stage and the four Windows tool directories")
         args.stage.parent.mkdir(parents=True, exist_ok=True)
@@ -228,10 +236,12 @@ def main() -> None:
         return
     if sys.platform != "linux" or platform.freedesktop_os_release().get("ID") != "ubuntu":
         parser.error("this build supports Ubuntu and Windows")
-    sevenzip = args.sevenzip or next((path for path in (Path("/usr/lib/7zip/7z"), Path("/usr/bin/7zz")) if path.is_file()), None)
-    if sevenzip is None or not sevenzip.is_file():
-        parser.error("give the path to an existing 7-Zip ELF binary with --sevenzip")
-    sevenzip = sevenzip.resolve(strict=True)
+    sevenzip = None
+    if not args.without_tools:
+        sevenzip = args.sevenzip or next((path for path in (Path("/usr/lib/7zip/7z"), Path("/usr/bin/7zz")) if path.is_file()), None)
+        if sevenzip is None or not sevenzip.is_file():
+            parser.error("give the path to an existing 7-Zip ELF binary with --sevenzip")
+        sevenzip = sevenzip.resolve(strict=True)
     if args.stage:
         build_linux(args.stage, sevenzip)
         finish_runtime(args.stage, release)
@@ -246,7 +256,8 @@ def main() -> None:
         bundle = stage / name
         build_linux(bundle, sevenzip)
         finish_runtime(bundle, release)
-        shutil.copy2(HERE / "README.md", bundle / "README.md")
+        shutil.copy2(REPO / "README.md", bundle / "README.md")
+        shutil.copy2(REPO / "apps/frontend/src/assets/batchmuxer-logo.png", bundle / "logo.png")
         draft = stage / archive.name
         archive_time = int(os.environ.get("SOURCE_DATE_EPOCH", str(int(time.time()))))
         subprocess.run(["tar", "--use-compress-program=xz -T2 -3", "--clamp-mtime",

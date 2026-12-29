@@ -14,7 +14,11 @@ import urllib.request
 from pathlib import Path
 
 
-def smoke(runtime: Path) -> None:
+def smoke(runtime: Path, *, system_tools: bool = False) -> None:
+    # Temporary ZIP extraction and PATH discovery can report different aliases on Windows.
+    runtime = runtime.resolve(strict=True)
+    if system_tools:
+        assert not (runtime / "tools").exists(), "Installer runtime contains a portable tool payload"
     if os.name == "nt":
         launcher = [str(runtime / "python/python.exe"), "-I", str(runtime / "launch.py")]
     else:
@@ -53,16 +57,27 @@ def smoke(runtime: Path) -> None:
                     else:
                         raise RuntimeError("Packaged backend did not become ready.")
                     token = (state / "access-token").read_text(encoding="utf-8").strip()
-                    assert json.loads(get("/api/config", token))["roots"] == [str(media)]
+                    roots = json.loads(get("/api/config", token))["roots"]
+                    assert [Path(root).resolve(strict=True) for root in roots] == [media]
                     tools = {tool["name"]: tool["executable"] for tool in json.loads(get("/api/tools", token))}
                     names = {"ffmpeg": ["-version"], "ffprobe": ["-version"], "mkvmerge": ["--version"],
                              "aria2": ["--version"], "7zip": ["i"]}
                     for name, flags in names.items():
-                        path = Path(tools[name])
-                        assert path.is_relative_to(runtime), str(path)
+                        executable = tools[name]
+                        if system_tools and executable is None:
+                            continue
+                        assert executable, f"Missing bundled {name}"
+                        path = Path(executable).resolve(strict=True)
+                        if system_tools:
+                            assert not path.is_relative_to(runtime), f"Unexpected bundled {name}: {path}"
+                        else:
+                            assert path.is_relative_to(runtime / "tools"), f"Unexpected location for {name}: {path}"
                         assert subprocess.check_output([path, *flags], timeout=15)
-                    mkvextract = Path(tools["mkvmerge"]).with_name("mkvextract.exe" if os.name == "nt" else "mkvextract")
-                    assert subprocess.check_output([mkvextract, "--version"], timeout=15)
+                    if not system_tools:
+                        mkvextract = Path(tools["mkvmerge"]).with_name("mkvextract.exe" if os.name == "nt" else "mkvextract")
+                        mkvextract = mkvextract.resolve(strict=True)
+                        assert mkvextract.is_relative_to(runtime / "tools"), str(mkvextract)
+                        assert subprocess.check_output([mkvextract, "--version"], timeout=15)
                     index = get("/")
                     assert index == (runtime / "web/index.html").read_bytes()
                     script = re.search(rb'assets/[\w.-]+\.js', index)
@@ -80,18 +95,23 @@ def smoke(runtime: Path) -> None:
                     if service.poll() is None:
                         service.terminate()
                         service.wait(timeout=15)
-    print(f"Packaged backend {version}, media tools, and shared frontend verified.")
+    mode = "system tools" if system_tools else "bundled tools"
+    print(f"Packaged backend {version}, {mode}, and shared frontend verified.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, help="Staged runtime directory or generated desktop archive")
-    path = parser.parse_args().path.resolve()
+    parser.add_argument("--system-tools", action="store_true", help="Verify the installer runtime with tools exposed by PATH")
+    args = parser.parse_args()
+    path = args.path.resolve()
     if path.is_dir():
-        smoke(path)
+        smoke(path, system_tools=args.system_tools)
     else:
+        if args.system_tools:
+            parser.error("--system-tools expects a staged runtime directory")
         with tempfile.TemporaryDirectory(prefix="BatchMuxer relocated release ") as unpacked:
             shutil.unpack_archive(path, unpacked)
-            (release,) = Path(unpacked).iterdir()
+            (release,) = Path(unpacked).resolve(strict=True).iterdir()
             assert (release / ("BatchMuxer.exe" if os.name == "nt" else "BatchMuxer")).is_file()
             smoke(release / "batchmuxer-runtime")

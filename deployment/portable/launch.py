@@ -21,6 +21,22 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 
 
+def configure_tool_path(bundle: Path) -> None:
+    directories = []
+    tool_roots = [bundle / "tools"]
+    if (bundle.parent / "PORTABLE").is_file():
+        tool_roots.insert(0, bundle.parent / "tools")
+        directories.append(bundle.parent)
+    for root in tool_roots:
+        if root.is_dir():
+            directories.append(root)
+            if os.name == "nt":
+                directories.extend(sorted(path for path in root.iterdir() if path.is_dir()))
+    if directories:
+        search = [*(str(path) for path in directories), *os.environ.get("PATH", os.defpath).split(os.pathsep)]
+        os.environ["PATH"] = os.pathsep.join(dict.fromkeys(search))
+
+
 def listen(port: int | None) -> socket.socket:
     if port is not None:
         return socket.create_server((HOST, port))
@@ -84,9 +100,7 @@ def main() -> None:
     arguments = parser.parse_args()
     if arguments.port is not None and not 1 <= arguments.port <= 65535:
         parser.error("port must be between 1 and 65535")
-    if os.name == "nt":
-        tool_dirs = sorted(path for path in (bundle / "tools").iterdir() if path.is_dir())
-        os.environ["PATH"] = os.pathsep.join([*(str(path) for path in tool_dirs), os.environ.get("PATH", "")])
+    configure_tool_path(bundle)
     configured = Settings.from_env()
     roots = arguments.media_dir or configured.roots
     if not roots:

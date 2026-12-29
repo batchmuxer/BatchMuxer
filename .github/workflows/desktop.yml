@@ -55,15 +55,17 @@ jobs:
           npm ci --prefix apps/desktop
           npm run build --prefix apps/frontend
           npm test --prefix apps/frontend
-      - name: Stage the Linux runtime
+      - name: Stage the lightweight installer runtime
+        run: uv run --offline --no-sync python deployment/portable/build.py --without-tools --stage apps/desktop/src-tauri/release-runtime
+      - name: Smoke-test the installer runtime without bundled tools
+        run: uv run --offline --no-sync python deployment/desktop/smoke_runtime.py apps/desktop/src-tauri/release-runtime --system-tools
+      - name: Stage the Linux portable runtime
         if: runner.os == 'Linux'
-        run: uv run --offline --no-sync python deployment/portable/build.py --stage apps/desktop/src-tauri/release-runtime
-      - name: Stage the Windows runtime
+        run: uv run --offline --no-sync python deployment/portable/build.py --stage apps/desktop/src-tauri/portable-runtime
+      - name: Stage the Windows portable runtime
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./deployment/desktop/stage-windows.ps1
-      - name: Smoke-test the bundled runtime
-        run: uv run --offline --no-sync python deployment/desktop/smoke_runtime.py apps/desktop/src-tauri/release-runtime
       - name: Build the native installer
         run: |
           rustup update stable

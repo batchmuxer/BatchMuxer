@@ -18,8 +18,8 @@ TAURI = REPO / "apps/desktop/src-tauri"
 def collect(target: Path, runtime: Path, output: Path) -> tuple[Path, Path]:
     release_config = json.loads((TAURI / "tauri.release.conf.json").read_text(encoding="utf-8"))
     version = release_config["version"]
-    if not (runtime / "VERSION").is_file():
-        raise SystemExit(f"Stage a complete runtime under {runtime}")
+    if not (runtime / "VERSION").is_file() or not (runtime / "tools").is_dir():
+        raise SystemExit(f"Stage a portable runtime with media tools under {runtime}")
     windows = os.name == "nt"
     system = "windows" if windows else "linux"
     executable = "BatchMuxer.exe" if windows else "BatchMuxer"
@@ -39,11 +39,12 @@ def collect(target: Path, runtime: Path, output: Path) -> tuple[Path, Path]:
                      portable / executable)
         shutil.copytree(runtime, portable / "batchmuxer-runtime")
         (portable / "PORTABLE").write_text("Store BatchMuxer state beside this launcher.\n", encoding="utf-8")
-        shutil.copy2(REPO / "apps/desktop/README.md", portable / "README.md")
+        shutil.copy2(REPO / "README.md", portable / "README.md")
+        shutil.copy2(REPO / "apps/frontend/src/assets/batchmuxer-logo.png", portable / "logo.png")
 
         draft = parent / archive.name
         if windows:
-            with zipfile.ZipFile(draft, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as archive_file:
+            with zipfile.ZipFile(draft, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive_file:
                 for path in sorted(portable.rglob("*")):
                     if path.is_file():
                         archive_file.write(path, path.relative_to(parent).as_posix())
@@ -62,7 +63,7 @@ def collect(target: Path, runtime: Path, output: Path) -> tuple[Path, Path]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runtime", type=Path, default=TAURI / "release-runtime")
+    parser.add_argument("--runtime", type=Path, default=TAURI / "portable-runtime")
     parser.add_argument("--target", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR", TAURI / "target")))
     parser.add_argument("--out", type=Path, default=REPO / "dist")
     args = parser.parse_args()

@@ -14,6 +14,7 @@ node_modules/
 target/
 /apps/desktop/src-tauri/gen/
 /apps/desktop/src-tauri/release-runtime/
+/apps/desktop/src-tauri/portable-runtime/
 
 /.batchmuxer/
 /state/

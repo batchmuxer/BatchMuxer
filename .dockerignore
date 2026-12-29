@@ -7,6 +7,8 @@
 **/__pycache__
 **/*.pyc
 **/target
+apps/desktop/src-tauri/release-runtime
+apps/desktop/src-tauri/portable-runtime
 **/*.tsbuildinfo
 .pytest_cache
 *.zip
