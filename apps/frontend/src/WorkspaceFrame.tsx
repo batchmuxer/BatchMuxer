@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
+import logo from './assets/batchmuxer-logo.png';
 
 export const workspaces = [
   ['sources', 'Sources'], ['matching', 'Matching'],
@@ -87,7 +88,7 @@ export function WorkspaceFrame({ view, onNavigate, onRefresh, onDisconnect, onBr
   return <div className="workspace-frame" data-theme={theme}>
     <header className="workspace-chrome">
       <div className="menu-bar">
-        <strong className="utility-brand">BatchMuxer</strong>
+        <strong className="utility-brand"><img src={logo} alt="" width="24" height="24" />BatchMuxer</strong>
         <details className="workspace-menu"><summary>File</summary><div className="menu-items">
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onNew)}>New</button>
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onImport)}>Import settings…</button>

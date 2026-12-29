@@ -96,7 +96,7 @@ progress { width: 75px; vertical-align: middle; accent-color: var(--accent); }
 }
 .spacer { flex: 1; }
 .menu-bar { color: var(--header-text); background: var(--header); }
-.utility-brand { margin-right: 12px; letter-spacing: .02em; }
+.utility-brand { display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; letter-spacing: .02em; }
 .menu-bar > button, .workspace-menu > summary {
   color: inherit;
   background: transparent;
@@ -195,10 +195,9 @@ td small { display: block; }
 .queue-table td { min-width: 85px; }
 
 .connect-page { min-height: 100vh; display: grid; justify-items: center; align-content: center; gap: 12px; padding: 12px; }
-.connect-brand { font-weight: 700; font-size: 1.2rem; }
+.connect-brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 1.2rem; }
 .connect-card { width: min(390px, 100%); display: grid; gap: 10px; border: 1px solid var(--border); background: var(--surface); padding: 12px; }
 .connect-card form { display: grid; gap: 8px; }
-.connect-orbit { display: none; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 4; background: #101b2a99; display: grid; place-items: center; padding: 10px; }
 .modal, .server-browser { width: min(720px, 100%); max-height: 80vh; overflow: auto; padding: 0; border: 1px solid var(--strong-border); border-radius: 5px; background: var(--surface); color: var(--text); }
 .modal pre { min-width: 0; padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }

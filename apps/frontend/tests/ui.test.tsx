@@ -13,10 +13,13 @@ describe('BatchMuxer app', () => {
       if(path==='/api/tools') return ok([{name:'ffprobe',available:true,executable:'/usr/bin/ffprobe'}]);
       return ok([]);
     }));
-    render(<App/>);
+    const { container } = render(<App/>);
+    const logo = container.querySelector('.connect-brand img')?.getAttribute('src');
+    expect(logo).toContain('batchmuxer-logo.png');
     fireEvent.change(screen.getByLabelText('Access token'),{target:{value:'test-token-long-enough'}});
     fireEvent.click(screen.getByRole('button',{name:'Connect',exact:true}));
     await screen.findByRole('heading',{name:'Sources'});
+    expect(container.querySelector('.utility-brand img')?.getAttribute('src')).toBe(logo);
     expect(screen.getByLabelText(/Media paths/)).toBeTruthy();
     fireEvent.click(screen.getByText('File', { exact: true }));
     expect(screen.getByRole('button', { name: 'Import settings…' })).toBeTruthy();

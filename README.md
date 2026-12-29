@@ -1,22 +1,24 @@
 # BatchMuxer
 
+<img src="logo.png" alt="BatchMuxer logo" width="80" height="80">
+
 Local-first batch Matroska authoring for movies and series. One shared Python core powers a CLI, headless API, React web workspace and Tauri desktop wrapper. Video is copy-only; only audio may be encoded.
 
 **Status: 0.1.0.** The portable bundle, WebUI and selected media workflows have been verified on x86-64 Ubuntu. See the [release checklist](docs/RELEASE_CHECKLIST.md) for details.
 
 ## Desktop releases
 
-Desktop release `0.1.1` uses a native Linux portable `.tar.xz` or `.deb`, or a native Windows portable `.zip` or NSIS `-setup.exe`. The desktop release bundles its local backend and launches the same workspace as the WebUI. The **Desktop builds** GitHub Actions workflow produces the four artifacts and their SHA-256 checksums. See the [desktop guide](apps/desktop/README.md).
+Desktop release `0.1.2` uses a native Linux portable `.tar.xz` or `.deb`, or a native Windows portable `.zip` or NSIS `-setup.exe`. The desktop release bundles its local backend and launches the same workspace as the WebUI. The **Desktop builds** GitHub Actions workflow produces the four artifacts and their SHA-256 checksums. See the [desktop guide](apps/desktop/README.md).
 
 ## Portable Ubuntu browser version
 
-The browser launcher also ships separately. From the repository root, verify and extract release `0.1.0-r3`:
+The browser launcher also ships separately. From the repository root, verify and extract release `0.1.0-r4`:
 
 ```sh
 cd dist
-sha256sum -c BatchMuxer-0.1.0-r3-ubuntu-x86_64.tar.xz.sha256
-tar -xJf BatchMuxer-0.1.0-r3-ubuntu-x86_64.tar.xz
-cd BatchMuxer-0.1.0-r3-ubuntu-x86_64
+sha256sum -c BatchMuxer-0.1.0-r4-ubuntu-x86_64.tar.xz.sha256
+tar -xJf BatchMuxer-0.1.0-r4-ubuntu-x86_64.tar.xz
+cd BatchMuxer-0.1.0-r4-ubuntu-x86_64
 ./BatchMuxer --version
 ./BatchMuxer --media-dir "/absolute/path/to/media"
 ```

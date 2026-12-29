@@ -67,6 +67,11 @@ def smoke(runtime: Path) -> None:
                     assert index == (runtime / "web/index.html").read_bytes()
                     script = re.search(rb'assets/[\w.-]+\.js', index)
                     assert script and b"Track name format" in get("/" + script[0].decode())
+                    icon = re.search(rb'<link rel="icon"[^>]*href="([^"]+)"', index)
+                    assert icon, "Missing favicon in the packaged frontend"
+                    asset = icon[1].decode()
+                    logo = get(asset)
+                    assert logo.startswith(b"\x89PNG\r\n\x1a\n") and logo == (runtime / "web" / asset.lstrip("/")).read_bytes()
                 except Exception:
                     log.seek(0)
                     print(log.read())

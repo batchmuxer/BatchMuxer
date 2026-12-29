@@ -16,6 +16,7 @@ import { ServerBrowser } from './ServerBrowser';
 import { TrackWorkspace } from './TrackWorkspace';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import type { View } from './WorkspaceFrame';
+import logo from './assets/batchmuxer-logo.png';
 import './styles.css';
 
 function Icon({name, size=20}: {name:string;size?:number}) {
@@ -478,7 +479,20 @@ export function App() {
     setJobs(previous => previous.map(job => job.id === id ? changed : job));});}
   async function showLog(job:Job) {if(!api)return;await action('Loading log',async()=>{const result=await api.request<{text:string}>(`/api/jobs/${job.id}/log`);setLog({title:basename(job.output_path),text:result.text||'(No process log is available for this job.)'});});}
 
-  if(!api||!config) return <main className="connect-page"><div className="connect-brand"><div className="brand-mark"><span/><span/><span/></div><strong>BatchMuxer</strong></div><div className="connect-card"><div className="connect-orbit"><Icon name="tracks" size={40}/></div><h1>Connect to your workspace</h1><p>Enter the access token configured for your local BatchMuxer service.</p><form onSubmit={connect}><Field label="Access token"><input type="password" value={token} onChange={e=>setToken(e.target.value)} autoComplete="off" required autoFocus placeholder="BATCHMUXER_TOKEN"/></Field>{error&&<div className="error" role="alert">{error}</div>}<button className="primary wide" disabled={!!busy||!token}>{busy||'Connect'} <Icon name="arrow"/></button></form><small>Media stays on your authorized filesystem. No account or cloud upload is required.</small></div></main>;
+  if (!api || !config) return <main className="connect-page">
+    <div className="connect-brand"><img src={logo} alt="" width="48" height="48" /><strong>BatchMuxer</strong></div>
+    <div className="connect-card">
+      <h1>Connect to your workspace</h1>
+      <p>Enter the access token configured for your local BatchMuxer service.</p>
+      <form onSubmit={connect}>
+        <Field label="Access token"><input type="password" value={token} onChange={e => setToken(e.target.value)}
+          autoComplete="off" required autoFocus placeholder="BATCHMUXER_TOKEN" /></Field>
+        {error && <div className="error" role="alert">{error}</div>}
+        <button className="primary wide" disabled={!!busy || !token}>{busy || 'Connect'} <Icon name="arrow" /></button>
+      </form>
+      <small>Media stays on your authorized filesystem. No account or cloud upload is required.</small>
+    </div>
+  </main>;
 
   return <WorkspaceFrame
     view={view} onNavigate={navigate} onRefresh={() => { setQueueReconnect(value => value + 1); void action('Refreshing', () => refresh(api)); }}

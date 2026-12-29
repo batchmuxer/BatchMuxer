@@ -30,3 +30,14 @@ uv run --offline --no-sync python deployment/desktop/collect.py
 Pass `--sevenzip /path/to/7z` when 7-Zip is already installed outside the default system directories. The staging directory must be new. `collect.py` takes `--target` for a custom Cargo target directory. With no bundled runtime, the development build can still connect to a configured external local service at port 8000.
 
 The Windows workflow stages media binaries from the FFmpeg, MKVToolNix, Aria2, and 7-Zip packages installed on the CI runner. Bundled tool notices, when supplied by those distributions, are in the runtime's `licenses` directory.
+
+## App branding
+
+The root `logo.png` is the source for the Linux and Windows app icons, the Windows installer and uninstaller icon, and the shared UI and favicon. To regenerate the tracked variants with the installed Tauri CLI, run from the repository root:
+
+```sh
+icons=$(mktemp -d)
+npm --prefix apps/desktop run tauri -- icon ../../logo.png --output "$icons"
+cp "$icons"/*.png "$icons/icon.ico" "$icons/icon.icns" apps/desktop/src-tauri/icons/
+cp "$icons/128x128.png" apps/frontend/src/assets/batchmuxer-logo.png
+```

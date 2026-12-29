@@ -24,7 +24,7 @@ from packaging.requirements import Requirement
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LOADER = "ld-linux-x86-64.so.2"
-PORTABLE_REVISION = 3
+PORTABLE_REVISION = 4
 
 
 def command(*args: str, cwd: Path = REPO) -> str:
