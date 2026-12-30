@@ -47,9 +47,34 @@ impl ServicePaths {
 
 #[cfg(target_os = "linux")]
 fn open_browser(url: &str) -> io::Result<()> {
-    let mut browser = std::process::Command::new("xdg-open").arg(url).spawn()?;
-    thread::spawn(move || { let _ = browser.wait(); });
-    Ok(())
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    for (program, prefix) in [("xdg-open", None), ("gio", Some("open"))] {
+        let mut command = Command::new(program);
+        command.args(prefix).arg(url)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let Ok(mut child) = command.spawn() else {
+            continue;
+        };
+
+        // Some launchers wait for the browser to close. Only wait for immediate failures.
+        let deadline = Instant::now() + Duration::from_millis(400);
+        loop {
+            match child.try_wait()? {
+                Some(status) if status.success() => return Ok(()),
+                Some(_) => break,
+                None if Instant::now() >= deadline => {
+                    thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    return Ok(());
+                }
+                None => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+    Err(io::Error::other("No desktop browser launcher is available or could open the URL."))
 }
 
 #[cfg(windows)]
@@ -99,8 +124,10 @@ async fn desktop_open_web(window: WebviewWindow, state: State<'_, Desktop>) -> R
     local_window(&window)?;
     let connection = state.connection.get().ok_or("BatchMuxer is starting.")?.clone()?;
     let url = connection.url();
-    open_browser(&url).map_err(|error| format!("Could not open the browser. Open {url} manually. {error}"))?;
-    Ok(url)
+    tauri::async_runtime::spawn_blocking(move || {
+        open_browser(&url).map_err(|_| format!("Open {url} in your browser."))?;
+        Ok(url)
+    }).await.map_err(|error| error.to_string())?
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -113,8 +140,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("BatchMuxer WebUI: {url}");
         if arguments.iter().any(|argument| argument == "--no-open") {
             println!("Access token: {}", connection.token());
-        } else {
-            open_browser(&url)?;
+        } else if open_browser(&url).is_err() {
+            eprintln!("WebUI is running. Open {url} in your browser.");
         }
         return Ok(());
     }

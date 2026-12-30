@@ -31,6 +31,8 @@ Launch BatchMuxer normally for Desktop. Choose **File → Open WebUI…** to ope
 
 Desktop and WebUI share the same queue. Paste the contents of `access-token` in the WebUI sign-in form. Portable editions keep it in `state/` beside the launcher. Installed editions usually keep it in `~/.local/share/io.batchmuxer.desktop/state/` on Linux or `%LOCALAPPDATA%\io.batchmuxer.desktop\state\` on Windows. On Linux, add `--no-open` after `--web` to print the local URL and token in the terminal.
 
+If your Linux desktop has no default browser configured, open the URL printed by `--web` in your browser.
+
 The native pickers grant the backend access to files and folders you select. BatchMuxer remembers those locations beside its job state.
 
 Both interfaces start in dark mode. Use **Light theme** in the toolbar to switch. BatchMuxer remembers your choice.

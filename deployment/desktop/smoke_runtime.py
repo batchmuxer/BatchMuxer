@@ -99,6 +99,32 @@ def stop_backend(state: Path) -> None:
             os.kill(int(pid), signal.SIGKILL)
 
 
+def check_linux_browser(executable: Path, root: Path, env: dict[str, str], port: int) -> None:
+    bin_dir = root / "browser-launchers"
+    bin_dir.mkdir()
+    called = root / "browser-arguments"
+    isolated = {**env, "PATH": str(bin_dir), "BROWSER_ARGUMENTS": str(called)}
+    command = [str(executable), "--web"]
+    url = f"http://127.0.0.1:{port}"
+
+    manual = subprocess.run(command, env=isolated, capture_output=True, text=True, check=True, timeout=10)
+    assert "WebUI is running" in manual.stderr and url in manual.stderr
+
+    gio = bin_dir / "gio"
+    gio.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$BROWSER_ARGUMENTS"\n', encoding="utf-8")
+    gio.chmod(0o755)
+    result = subprocess.run(command, env=isolated, capture_output=True, text=True, check=True, timeout=10)
+    assert url in result.stdout and not result.stderr
+    assert called.read_text(encoding="utf-8").splitlines() == ["open", url]
+
+    called.unlink()
+    xdg_open = bin_dir / "xdg-open"
+    xdg_open.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+    xdg_open.chmod(0o755)
+    subprocess.run(command, env=isolated, capture_output=True, check=True, timeout=10)
+    assert called.read_text(encoding="utf-8").splitlines() == ["open", url]
+
+
 def smoke(executable: Path, runtime: Path) -> None:
     # Windows can report different aliases for a relocated temporary directory.
     executable = executable.resolve(strict=True)
@@ -125,6 +151,7 @@ def smoke(executable: Path, runtime: Path) -> None:
             assert running_version == version
             if os.name != "nt":
                 assert first.stdout == second.stdout and f"127.0.0.1:{port}" in first.stdout
+                check_linux_browser(executable, root, env, int(port))
             start().check_returncode()
             assert service.read_text(encoding="utf-8").splitlines() == [port, version, pid]
             check_server(runtime, state, media, int(port))
