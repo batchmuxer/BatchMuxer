@@ -529,6 +529,10 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     desktop={!!desktop} view={view} onNavigate={navigate} onRefresh={() => { setQueueReconnect(value => value + 1); void action('Refreshing', () => refresh(api)); }}
     onDisconnect={disconnect} onNew={newSettings} onImport={() => settingsFile.current?.click()}
     onExport={exportSettings}
+    onOpenWeb={desktop ? () => void action('Opening WebUI', async () => {
+      const url = await desktop.openWeb();
+      setNotice(`WebUI opened at ${url}. Sign in using the access-token file in the BatchMuxer state directory.`);
+    }) : undefined}
     busy={!!busy} batchName={inputPaths.length || name.trim() || stagedSources.length ? batchName : undefined} destination={outputDir}
     onDestination={setDestination} onReview={() => navigate(plan ? 'review' : 'output')}
     onBrowse={() => { navigate('sources'); chooseLocation('sources'); }}

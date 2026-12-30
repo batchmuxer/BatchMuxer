@@ -38,15 +38,14 @@ def test_explicit_port_in_use_fails():
 
 def test_portable_launcher_searches_tools_beside_the_application(tmp_path, monkeypatch):
     runtime = tmp_path / "batchmuxer-runtime"
-    bundled = runtime / "tools"
+    (runtime / "tools").mkdir(parents=True)
     adjacent = tmp_path / "tools"
-    bundled.mkdir(parents=True)
     adjacent.mkdir()
     (tmp_path / "PORTABLE").touch()
     system_path = str(tmp_path / "system-bin")
     monkeypatch.setenv("PATH", system_path)
     launch.configure_tool_path(runtime)
-    assert os.environ["PATH"].split(os.pathsep) == [str(tmp_path), str(adjacent), str(bundled), system_path]
+    assert os.environ["PATH"].split(os.pathsep) == [str(tmp_path), str(adjacent), system_path]
 
 
 def test_installer_launcher_keeps_system_tool_search(tmp_path, monkeypatch):

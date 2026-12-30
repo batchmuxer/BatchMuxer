@@ -1,4 +1,4 @@
-"""Collect the native installer and portable desktop archive from a Tauri build."""
+"""Collect the installer and portable archive with the same Desktop and WebUI payload."""
 from __future__ import annotations
 
 import argparse
@@ -18,8 +18,10 @@ TAURI = REPO / "apps/desktop/src-tauri"
 def collect(target: Path, runtime: Path, output: Path) -> tuple[Path, Path]:
     release_config = json.loads((TAURI / "tauri.release.conf.json").read_text(encoding="utf-8"))
     version = release_config["version"]
-    if not (runtime / "VERSION").is_file() or not (runtime / "tools").is_dir():
-        raise SystemExit(f"Stage a portable runtime with media tools under {runtime}")
+    if not (runtime / "web/index.html").is_file() or (runtime / "tools").exists():
+        raise SystemExit(f"Stage the shared runtime with WebUI and without media tools under {runtime}")
+    if (runtime / "VERSION").read_text(encoding="utf-8").strip() != version:
+        raise SystemExit(f"The runtime under {runtime} must match release {version}")
     windows = os.name == "nt"
     system = "windows" if windows else "linux"
     executable = "BatchMuxer.exe" if windows else "BatchMuxer"
@@ -44,12 +46,12 @@ def collect(target: Path, runtime: Path, output: Path) -> tuple[Path, Path]:
 
         draft = parent / archive.name
         if windows:
-            with zipfile.ZipFile(draft, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive_file:
+            with zipfile.ZipFile(draft, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive_file:
                 for path in sorted(portable.rglob("*")):
                     if path.is_file():
                         archive_file.write(path, path.relative_to(parent).as_posix())
         else:
-            subprocess.run(["tar", "--use-compress-program=xz -T2 -3", "-cf", str(draft), "-C", str(parent),
+            subprocess.run(["tar", "--use-compress-program=xz -T2 -6", "-cf", str(draft), "-C", str(parent),
                             portable.name], check=True)
         os.replace(draft, archive)
     shutil.copy2(installers[0], installer)
@@ -63,7 +65,7 @@ def collect(target: Path, runtime: Path, output: Path) -> tuple[Path, Path]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runtime", type=Path, default=TAURI / "portable-runtime")
+    parser.add_argument("--runtime", type=Path, default=TAURI / "release-runtime")
     parser.add_argument("--target", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR", TAURI / "target")))
     parser.add_argument("--out", type=Path, default=REPO / "dist")
     args = parser.parse_args()

@@ -1,4 +1,4 @@
-"""Loopback-only launcher included with the Ubuntu portable bundle."""
+"""Loopback-only backend launcher included in BatchMuxer releases."""
 from __future__ import annotations
 
 import argparse
@@ -21,19 +21,16 @@ DEFAULT_PORT = 8000
 
 
 def configure_tool_path(bundle: Path) -> None:
-    directories = []
-    tool_roots = [bundle / "tools"]
-    if (bundle.parent / "PORTABLE").is_file():
-        tool_roots.insert(0, bundle.parent / "tools")
-        directories.append(bundle.parent)
-    for root in tool_roots:
-        if root.is_dir():
-            directories.append(root)
-            if os.name == "nt":
-                directories.extend(sorted(path for path in root.iterdir() if path.is_dir()))
-    if directories:
-        search = [*(str(path) for path in directories), *os.environ.get("PATH", os.defpath).split(os.pathsep)]
-        os.environ["PATH"] = os.pathsep.join(dict.fromkeys(search))
+    if not (bundle.parent / "PORTABLE").is_file():
+        return
+    tools = bundle.parent / "tools"
+    directories = [bundle.parent]
+    if tools.is_dir():
+        directories.append(tools)
+        if os.name == "nt":
+            directories.extend(sorted(path for path in tools.iterdir() if path.is_dir()))
+    search = [*(str(path) for path in directories), *os.environ.get("PATH", os.defpath).split(os.pathsep)]
+    os.environ["PATH"] = os.pathsep.join(dict.fromkeys(search))
 
 
 def listen(port: int | None) -> socket.socket:
@@ -69,7 +66,7 @@ def main() -> None:
     bundle = Path(__file__).resolve().parent
     release = (bundle / "VERSION").read_text(encoding="utf-8").strip()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", action="version", version=f"BatchMuxer portable {release}")
+    parser.add_argument("--version", action="version", version=f"BatchMuxer {release}")
     parser.add_argument("--media-dir", type=Path, action="append", help="Authorize a media directory. Repeat for multiple roots.")
     parser.add_argument("--state-dir", type=Path, help="Store state outside the portable folder.")
     parser.add_argument("--port", type=int, help="Listen on this port. Defaults to 8000 or a free port if 8000 is busy.")
@@ -104,7 +101,7 @@ def main() -> None:
         port = listener.getsockname()[1]
         url = f"http://{HOST}:{port}"
         if not arguments.quiet:
-            print(f"BatchMuxer portable {release}: {url}", flush=True)
+            print(f"BatchMuxer {release}: {url}", flush=True)
             print(f"Access token: {token}", flush=True)
         if not arguments.no_open:
             threading.Thread(target=open_browser, args=(url,), daemon=True).start()

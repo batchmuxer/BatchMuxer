@@ -8,26 +8,30 @@ BatchMuxer is a local batch media authoring tool for Linux and Windows. Set up t
 
 ## 1. Get BatchMuxer
 
-Open **Actions → Desktop builds**, select a successful run, and download the artifact for your operating system. Extract GitHub's outer artifact ZIP first. Inside are the portable archive, the installer, and their SHA-256 checksums.
+Open **Actions → Desktop and WebUI builds**, select a successful run, and download the artifact for your operating system. Extract GitHub's outer artifact ZIP first. Choose the installer or the portable archive. Each package contains Desktop, WebUI, and one shared Python service.
 
 | Platform | Portable | Installer |
 | --- | --- | --- |
 | Linux x86-64 | Extract the `-portable.tar.xz` and launch `BatchMuxer` | Install the `.deb` with your package manager |
 | Windows x86-64 | Extract the `-portable.zip` and run `BatchMuxer.exe` | Run the `-setup.exe` installer |
 
-The **portable** edition includes FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip in `batchmuxer-runtime/tools/`. Keep that folder beside the application as part of its extracted runtime. The **installer** is smaller and uses media tools from your system's `PATH`. Both editions include the local Python backend.
+Both editions use media tools supplied separately. Put them on your system's `PATH`, or place your own tool binaries next to the portable launcher or in its adjacent `tools/` folder. Keep `batchmuxer-runtime/` and the `PORTABLE` marker beside the extracted launcher.
 
-- **Linux** uses the host's GTK 3 and WebKitGTK 4.1. For the installer, put FFmpeg and MKVToolNix on `PATH`. On Ubuntu 24.04, the packages are `ffmpeg` and `mkvtoolnix`. Aria2 and 7-Zip are optional for URL and archive workflows.
-- **Windows** uses Microsoft Edge WebView2. For the installer, add the directories containing `ffmpeg.exe`, `ffprobe.exe`, `mkvmerge.exe`, and `mkvextract.exe` to `PATH`. Add `aria2c.exe` and `7z.exe` if you use downloads or archives. Restart the BatchMuxer backend after changing `PATH`. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+- **Linux** uses the host's GTK 3 and WebKitGTK 4.1. On Ubuntu 24.04, the media packages are `ffmpeg` and `mkvtoolnix`, with optional `aria2` for URLs and `7zip` for archives.
+- **Windows** uses Microsoft Edge WebView2. Add the tool directories for `ffmpeg.exe`, `ffprobe.exe`, `mkvmerge.exe`, and `mkvextract.exe` to your Path. Add `aria2c.exe` and `7z.exe` for downloads and archives. The installer can fetch WebView2 if the desktop runtime is missing. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
 ## 2. Choose Desktop or WebUI
+
+Launch BatchMuxer normally for Desktop. Choose **File → Open WebUI…** to open that same service in your browser. To start directly in the browser from the extracted folder, run `./BatchMuxer --web` on Linux or `.\BatchMuxer.exe --web` in Windows PowerShell. For an installed build, run `batchmuxer-desktop --web` on Linux or `.\batchmuxer-desktop.exe --web` from the Windows installation folder.
 
 | Interface | Sign-in | File selection |
 | --- | --- | --- |
 | Desktop | Opens its local workspace automatically | **Add files…** opens the OS multi-file dialog. **Add folder…** opens the folder picker. Use the native pickers for output, attachments, and archives as well. |
 | WebUI | Enter the service's access token | Browse authorized directories on the machine running BatchMuxer, or enter a server-side path. Configure those directories with `BATCHMUXER_ROOTS`. |
 
-The desktop pickers let you select your existing media in place. Each pick grants the local backend access to that file or folder. BatchMuxer remembers those locations beside its job state. Portable editions keep state in `state/` beside the launcher, while installed editions store it in the platform’s app-data directory.
+Desktop and WebUI share the same queue. Paste the contents of `access-token` in the WebUI sign-in form. Portable editions keep it in `state/` beside the launcher. Installed editions usually keep it in `~/.local/share/io.batchmuxer.desktop/state/` on Linux or `%LOCALAPPDATA%\io.batchmuxer.desktop\state\` on Windows. On Linux, add `--no-open` after `--web` to print the local URL and token in the terminal.
+
+The native pickers grant the backend access to files and folders you select. BatchMuxer remembers those locations beside its job state.
 
 Both interfaces start in dark mode. Use **Light theme** in the toolbar to switch. BatchMuxer remembers your choice.
 
@@ -43,7 +47,7 @@ To name series outputs, try `{series} {episode_label} - {episode_title}`. Edit t
 
 ## 4. If something goes wrong
 
-- **Missing media tool** — Open **Input → Media tools**. In a portable build, confirm the whole runtime was extracted. In an installed build, check the tools on `PATH` and restart BatchMuxer.
+- **Missing media tool** — Open **Input → Media tools**. Check your media tools on `PATH`, or check the adjacent `tools/` folder in a portable copy. Restart the backend after changing `PATH`.
 - **Location rejected** — On Desktop, select it with the appropriate native picker. In the WebUI, select a server path inside a configured root. Keep media and outputs outside the service state directory.
 - **Output already exists** — Choose a fresh filename or destination and review the new plan.
 - **Stopping the app** — Closing a desktop window or browser tab leaves the backend running. In a terminal running the Python service, press **Ctrl+C** to shut it down cleanly.

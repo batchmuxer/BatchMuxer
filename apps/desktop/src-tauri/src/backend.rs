@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,14 @@ pub struct Connection {
 }
 
 impl Connection {
+    pub fn url(&self) -> String {
+        format!("http://{LOOPBACK}:{}", self.port)
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     fn request(&self, head: &str, body: &[u8], timeout: Duration) -> io::Result<String> {
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
         let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
@@ -114,10 +122,13 @@ pub fn start(runtime: Option<&Path>, state: &Path, media: &Path) -> io::Result<C
         Some(runtime) => fs::read_to_string(runtime.join("VERSION"))?.trim().to_owned(),
         None => "desktop-development".to_owned(),
     };
+    fs::create_dir_all(state)?;
+    // Desktop and WebUI can be launched together. Only one backend may open this state.
+    let lock = OpenOptions::new().write(true).create(true).truncate(false).open(state.join("desktop-start.lock"))?;
+    lock.lock()?;
     if let Some(connection) = existing(state, &release)? {
         return Ok(connection);
     }
-    fs::create_dir_all(state)?;
     let reservation = TcpListener::bind((LOOPBACK, 0))?;
     let port = reservation.local_addr()?.port();
     let mut command = backend_command(runtime);
@@ -136,7 +147,7 @@ pub fn start(runtime: Option<&Path>, state: &Path, media: &Path) -> io::Result<C
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if let Some(connection) = credentials(state, port).filter(|connection| !connection.desktop_key.is_empty() && connection.healthy()) {
-            fs::write(state.join("desktop-service"), format!("{port}\n{release}\n"))?;
+            fs::write(state.join("desktop-service"), format!("{port}\n{release}\n{}\n", child.id()))?;
             return Ok(connection);
         }
         if child.try_wait()?.is_some() {

@@ -43,8 +43,8 @@
       <section id="install">
         <h2>Install or extract</h2>
         <ol>
-          <li>Open <a href="https://github.com/batchmuxer/BatchMuxer/actions/workflows/desktop.yml">Desktop builds</a> and choose a successful run. Download the artifact for your platform and extract GitHub’s outer ZIP.</li>
-          <li>Pick the portable archive for a bundle with media tools, or the smaller installer to use tools already on your system.</li>
+          <li>Open <a href="https://github.com/batchmuxer/BatchMuxer/actions/workflows/desktop.yml">Desktop and WebUI builds</a> and choose a successful run. Download the artifact for your platform and extract GitHub’s outer ZIP.</li>
+          <li>Choose either the installer or the portable archive. Each package includes Desktop, WebUI, and one shared Python service.</li>
           <li>Launch BatchMuxer. The native window connects to its local backend automatically.</li>
         </ol>
         <div class="table-scroll"><table>
@@ -55,8 +55,8 @@
           </tbody>
         </table></div>
         <h3>Media tools</h3>
-        <p>The portable archive includes FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip under <code>batchmuxer-runtime/tools/</code>. Keep the runtime directory and the <code>PORTABLE</code> marker beside the launcher. The portable backend also checks executables beside the launcher and in the adjacent <code>tools/</code> folder, which you can use to provide your own builds.</p>
-        <p>The installer includes the shared Python backend. Put FFmpeg and MKVToolNix on the system <code>PATH</code> to work with media. Add Aria2 for URL downloads and 7-Zip for archive extraction. Select <strong>Input → Media tools</strong> to check discovery.</p>
+        <p>Keep the runtime directory and the <code>PORTABLE</code> marker beside the portable launcher. Both packages use media tools supplied separately. For a portable copy, you can supply your own tools beside the launcher or in its adjacent <code>tools/</code> folder.</p>
+        <p>Put FFmpeg and MKVToolNix on the system <code>PATH</code> to use them from either package. Add Aria2 for URL downloads and 7-Zip for archive extraction. Select <strong>Input → Media tools</strong> to check discovery.</p>
         <details><summary>Ubuntu example</summary>
           <pre><code>sudo apt install ffmpeg mkvtoolnix
 # Optional tools for URL downloads and archives
@@ -81,7 +81,9 @@ Get-Command aria2c, 7z</code></pre>
         </ul>
         <p>Portable desktop data stays in <code>state/</code> beside the launcher. Installed builds keep it in the platform’s app-data directory. Store media and outputs separately from that state.</p>
         <h3>WebUI</h3>
-        <p>Start the browser bundle or a server, open its URL, and paste the configured access token. Use <strong>Browse server files or directories</strong> or enter one server-side path per line. The browser displays files on the host and in its configured media roots, including remote or Docker paths where applicable.</p>
+        <p>Choose <strong>File → Open WebUI…</strong> in Desktop to open the local service and shared queue in your browser. You can also start directly in WebUI mode using <code>./BatchMuxer --web</code> (portable Linux), <code>batchmuxer-desktop --web</code> (installed Linux), <code>.&#92;BatchMuxer.exe --web</code> (portable Windows PowerShell), or <code>.&#92;batchmuxer-desktop.exe --web</code> (PowerShell in the Windows installation directory).</p>
+        <p>Paste the contents of <code>access-token</code> in the WebUI sign-in form. Find the file in <code>state/</code> beside the portable launcher, or under <code>~/.local/share/io.batchmuxer.desktop/state/</code> on installed Linux and <code>%LOCALAPPDATA%&#92;io.batchmuxer.desktop&#92;state&#92;</code> on installed Windows. The Linux command <code>--web --no-open</code> prints the URL and token in the terminal. Both packaged interfaces connect to the same loopback service.</p>
+        <p>Use <strong>Browse server files or directories</strong> or enter one server-side path per line. The browser displays files on the host and in its configured media roots, including remote or Docker paths where applicable.</p>
         <p>To change the server roots, stop the backend and set <code>BATCHMUXER_ROOTS</code> before starting again. Separate paths with a colon on Linux or a semicolon on Windows. The archive, staging, attachment and destination dialogs browse the same authorized server locations.</p>
       </section>
 
@@ -156,7 +158,7 @@ uv run batchmuxer review-settings batchmuxer-settings.json &gt; plan.json</code>
         <p>Read the entire plan and confirm that its inputs, track settings, and output paths are correct. Approve that exact plan before executing it:</p>
         <pre><code>uv run batchmuxer approve plan.json --approved-by "Local operator" --confirm --out approval.json
 uv run batchmuxer execute plan.json approval.json --artifacts ./artifacts</code></pre>
-        <p>Use <code>batchmuxer --help</code> for available commands. For persistent jobs, see <code>queue-submit --help</code>, <code>worker --help</code>, <code>jobs --help</code>, and <code>cancel-job --help</code>. The portable Ubuntu browser bundle includes a <code>./batchmuxer</code> launcher.</p>
+        <p>Use <code>batchmuxer --help</code> for available commands. For persistent jobs, see <code>queue-submit --help</code>, <code>worker --help</code>, <code>jobs --help</code>, and <code>cancel-job --help</code>. A packaged Linux build includes a <code>batchmuxer</code> script inside <code>batchmuxer-runtime/</code>.</p>
       </section>
 
       <section id="server">
@@ -182,7 +184,7 @@ docker compose logs -f</code></pre>
       <section id="help">
         <h2>Troubleshooting</h2>
         <dl>
-          <dt>A media tool is missing</dt><dd>Check <strong>Input → Media tools</strong>. Extract the full portable archive or put the named executable on <code>PATH</code> for an installed build.</dd>
+          <dt>A media tool is missing</dt><dd>Check <strong>Input → Media tools</strong>. Put the named executable on <code>PATH</code> or in the portable copy’s adjacent <code>tools/</code> folder, then restart the backend.</dd>
           <dt>File path rejected</dt><dd>On Desktop, use the native picker to grant access to the file or folder. On the WebUI, use a path inside a configured server root. For Docker, use the path inside the container.</dd>
           <dt>Output collision or changed input</dt><dd>Choose a fresh destination for collisions. Reinspect changed input and approve the newly resolved batch.</dd>
           <dt>The GUI closed, but the backend is still running</dt><dd>Check the existing backend before launching a second one against the same state. Give active jobs time to finish before stopping it for an upgrade.</dd>
@@ -198,15 +200,12 @@ npm ci --prefix apps/frontend
 npm run build --prefix apps/frontend
 npm test --prefix apps/frontend
 uv run batchmuxer doctor</code></pre>
-        <p>On Ubuntu with the dependencies installed, build the two desktop variants into fresh staging directories:</p>
+        <p>On Ubuntu with the build dependencies installed, use one fresh staging directory for both packages.</p>
         <pre><code>npm ci --prefix apps/desktop
-uv run --offline --no-sync python deployment/portable/build.py --stage apps/desktop/src-tauri/release-runtime --without-tools
-uv run --offline --no-sync python deployment/portable/build.py --stage apps/desktop/src-tauri/portable-runtime
-uv run --offline --no-sync python deployment/desktop/smoke_runtime.py apps/desktop/src-tauri/release-runtime --system-tools
-npm run build --prefix apps/desktop -- --ci --bundles deb --config src-tauri/tauri.release.conf.json
+uv run --offline --no-sync python deployment/portable/build.py --stage apps/desktop/src-tauri/release-runtime
+npm run build --prefix apps/desktop -- --ci --bundles deb --config src-tauri/tauri.release.conf.json -- --locked
 uv run --offline --no-sync python deployment/desktop/collect.py</code></pre>
-        <p>Pass <code>--sevenzip /path/to/7z</code> if the tool is installed outside the default system directories. On Windows use the <strong>Desktop builds</strong> workflow for its tool staging and NSIS runner. Both platforms smoke-test their relocated portable archives.</p>
-        <p>For a browser-only Linux release, run <code>uv run --offline --no-sync python deployment/portable/build.py</code> after building the frontend. Desktop and browser artifacts are written to <code>dist/</code> with checksums.</p>
+        <p>The workflow builds a Debian installer and a portable TAR.XZ on Ubuntu, and an NSIS installer and a portable ZIP on Windows. It checks both editions on their respective platforms and publishes them with checksums. Media tools are supplied by the user, so the release jobs skip provisioning them.</p>
         <p>For documentation changes, preview this folder with <code>python3 -m http.server 8787 --bind 127.0.0.1 --directory docs</code>. Enable GitHub Actions under <strong>Settings → Pages</strong> to publish the documentation workflow. <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages">GitHub Pages publishing guide</a></p>
       </section>
     </main>

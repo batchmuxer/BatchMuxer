@@ -30,7 +30,7 @@ function ToolIcon({ icon }: { icon: typeof tools[number][2] }) {
     strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[icon]} /></svg>;
 }
 
-export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, busy, batchName, destination,
+export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, onOpenWeb, busy, batchName, destination,
   onDestination, onReview, onBrowseDestination, readiness, warnings, episodeCount, sourceCount, activeJobs, children }: {
     desktop: boolean;
     view: View;
@@ -42,6 +42,7 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
     onNew: () => void;
     onImport: () => void;
     onExport: () => void;
+    onOpenWeb?: () => void;
     busy: boolean;
     batchName?: string;
     destination: string;
@@ -100,6 +101,7 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
           </>}
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onImport)}>Import settings…</button>
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onExport)}>Export settings…</button>
+          {onOpenWeb && <button type="button" disabled={busy} onClick={event => fromMenu(event, onOpenWeb)}>Open WebUI…</button>}
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onRefresh)}>{desktop ? 'Refresh tools and queue' : 'Refresh from service'}</button>
           {!desktop && <button type="button" disabled={busy} onClick={event => fromMenu(event, onDisconnect)}>Disconnect</button>}
         </div></details>

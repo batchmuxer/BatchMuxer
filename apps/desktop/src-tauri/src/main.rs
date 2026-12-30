@@ -3,6 +3,8 @@
 mod backend;
 mod picker;
 
+use std::env;
+use std::io;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::thread;
@@ -12,6 +14,56 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 struct Desktop {
     connection: OnceLock<Result<backend::Connection, String>>,
     picking: tauri::async_runtime::Mutex<()>,
+}
+
+struct ServicePaths {
+    runtime: Option<PathBuf>,
+    state: PathBuf,
+    media: PathBuf,
+}
+
+impl ServicePaths {
+    fn resolve(context: &tauri::Context<impl tauri::Runtime>) -> Result<Self, Box<dyn std::error::Error>> {
+        let executable = env::current_exe()?;
+        let directory = executable.parent().ok_or_else(|| io::Error::other("The executable has no parent directory."))?;
+        let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default())?;
+        let runtime = backend::packaged_runtime(&executable, &resources);
+        let (base, media) = if directory.join("PORTABLE").is_file() {
+            (directory.to_path_buf(), directory.join("media"))
+        } else {
+            let data = dirs::data_local_dir().ok_or_else(|| io::Error::other("The local data directory could not be found."))?;
+            let home = dirs::home_dir().ok_or_else(|| io::Error::other("The home directory could not be found."))?;
+            (data.join(&context.config().identifier), home.join("BatchMuxer Media"))
+        };
+        let state = env::var_os("BATCHMUXER_DATA_DIR").filter(|path| !path.is_empty())
+            .map(PathBuf::from).unwrap_or_else(|| base.join("state"));
+        Ok(Self { runtime, state, media })
+    }
+
+    fn start(&self) -> io::Result<backend::Connection> {
+        backend::start(self.runtime.as_deref(), &self.state, &self.media)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_browser(url: &str) -> io::Result<()> {
+    let mut browser = std::process::Command::new("xdg-open").arg(url).spawn()?;
+    thread::spawn(move || { let _ = browser.wait(); });
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_browser(url: &str) -> io::Result<()> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    // With a null verb, Windows uses the registered handler for the loopback URL.
+    let result = unsafe { ShellExecuteW(null_mut(), null(), url.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    if result as isize <= 32 {
+        return Err(io::Error::other("Windows could not open the default browser."));
+    }
+    Ok(())
 }
 
 fn local_window(window: &WebviewWindow) -> Result<(), String> {
@@ -42,29 +94,48 @@ async fn desktop_pick(window: WebviewWindow, state: State<'_, Desktop>, kind: pi
         .await.map_err(|error| error.to_string())?
 }
 
-fn main() {
+#[tauri::command]
+async fn desktop_open_web(window: WebviewWindow, state: State<'_, Desktop>) -> Result<String, String> {
+    local_window(&window)?;
+    let connection = state.connection.get().ok_or("BatchMuxer is starting.")?.clone()?;
+    let url = connection.url();
+    open_browser(&url).map_err(|error| format!("Could not open the browser. Open {url} manually. {error}"))?;
+    Ok(url)
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let context = tauri::generate_context!();
+    let paths = ServicePaths::resolve(&context)?;
+    let arguments: Vec<_> = env::args_os().skip(1).collect();
+    if arguments.iter().any(|argument| argument == "--web") {
+        let connection = paths.start()?;
+        let url = connection.url();
+        println!("BatchMuxer WebUI: {url}");
+        if arguments.iter().any(|argument| argument == "--no-open") {
+            println!("Access token: {}", connection.token());
+        } else {
+            open_browser(&url)?;
+        }
+        return Ok(());
+    }
     tauri::Builder::default()
         .manage(Desktop::default())
-        .invoke_handler(tauri::generate_handler![desktop_connect, desktop_pick])
-        .setup(|app| {
-            let executable = std::env::current_exe()?;
-            let portable = executable.with_file_name("PORTABLE").is_file();
-            let base = if portable {
-                executable.parent().expect("executable has a parent").to_path_buf()
-            } else {
-                app.path().app_local_data_dir()?
-            };
-            let state = std::env::var_os("BATCHMUXER_DATA_DIR").filter(|path| !path.is_empty())
-                .map(PathBuf::from).unwrap_or_else(|| base.join("state"));
-            let media = if portable { base.join("media") } else { app.path().home_dir()?.join("BatchMuxer Media") };
-            let runtime = backend::packaged_runtime(&executable, &app.path().resource_dir()?);
+        .invoke_handler(tauri::generate_handler![desktop_connect, desktop_pick, desktop_open_web])
+        .setup(move |app| {
             let handle = app.handle().clone();
             thread::spawn(move || {
-                let connection = backend::start(runtime.as_deref(), &state, &media).map_err(|error| error.to_string());
+                let connection = paths.start().map_err(|error| error.to_string());
                 let _ = handle.state::<Desktop>().connection.set(connection);
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("failed to run BatchMuxer desktop");
+        .run(context)?;
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("BatchMuxer: {error}");
+        std::process::exit(1);
+    }
 }
