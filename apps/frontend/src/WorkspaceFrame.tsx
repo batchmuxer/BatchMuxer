@@ -10,24 +10,24 @@ export const workspaces = [
 ] as const;
 export type View = typeof workspaces[number][0];
 
-const multiplexerTabs = [
-  ['sources', 'Input'], ['matching', 'Matching'], ['tracks', 'Tracks'],
-  ['output', 'Output'],
-] as const;
-const tools = [
-  ['tracks', 'Multiplexer', 'tracks'], ['metadata', 'Metadata', 'metadata'],
-  ['review', 'Review', 'review'], ['queue', 'Queue', 'queue'],
-] as const;
+const tabLabels: Record<View, string> = {
+  sources: 'Input', matching: 'Matching', tracks: 'Tracks', metadata: 'Metadata',
+  output: 'Output', review: 'Review', queue: 'Queue',
+};
 
-function ToolIcon({ icon }: { icon: typeof tools[number][2] }) {
-  const paths = {
-    tracks: 'M3 6h18M3 12h18M3 18h18M8 3v6m9 0v6m-7 0v6',
-    metadata: 'M4 5h9l7 7-7 7-9-9V5zm4 3h.01',
-    review: 'M5 3h10l4 4v14H5zm3 10 3 3 5-6',
-    queue: 'M5 5h14v14H5zm3 4h8m-8 3h8m-8 3h8',
-  };
-  return <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor"
-    strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[icon]} /></svg>;
+const tabIcons: Record<View, string> = {
+  sources: 'M2 6h5l2 2h13v12H2z',
+  matching: 'M3 5h5m8 0h5M3 12h5m8 0h5M3 19h5m8 0h5M8 5l8 7m-8 7 8-7',
+  tracks: 'M3 6h18M3 12h18M3 18h18M8 3v6m9 0v6m-7 0v6',
+  metadata: 'M4 5h9l7 7-7 7-9-9V5zm4 3h.01',
+  output: 'M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4',
+  review: 'M5 3h10l4 4v14H5zm3 10 3 3 5-6',
+  queue: 'M5 5h14v14H5zm3 4h8m-8 3h8m-8 3h8',
+};
+
+function WorkspaceIcon({ view }: { view: View }) {
+  return <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+    strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={tabIcons[view]} /></svg>;
 }
 
 export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, onOpenWeb, busy, batchName, destination,
@@ -56,12 +56,6 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
     activeJobs: number;
     children: ReactNode;
   }) {
-  const inMultiplexer = multiplexerTabs.some(([key]) => key === view);
-  const [lastMultiplexer, setLastMultiplexer] = useState<View>('sources');
-  useEffect(() => {
-    if (inMultiplexer) setLastMultiplexer(view);
-  }, [view, inMultiplexer]);
-
   const [theme, setTheme] = useState(readTheme);
 
   useEffect(() => {
@@ -92,7 +86,7 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
   return <div className={`workspace-frame${desktop ? ' desktop-workspace' : ''}`} data-theme={theme}>
     <header className="workspace-chrome">
       <div className="menu-bar">
-        <strong className="utility-brand"><img src={logo} alt="" width="24" height="24" />BatchMuxer</strong>
+        <strong className="utility-brand"><img src={logo} alt="" width="18" height="18" />BatchMuxer</strong>
         <details className="workspace-menu"><summary>File</summary><div className="menu-items">
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onNew)}>New</button>
           {desktop && <>
@@ -112,31 +106,22 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
         <div className="spacer" />
         <button type="button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? 'Dark theme' : 'Light theme'}</button>
       </div>
+      <nav className="workspace-nav" aria-label="Batch workspaces">
+        {workspaces.map(([key]) => <button key={key} type="button"
+          aria-current={view === key ? 'page' : undefined} onClick={() => onNavigate(key)}>
+          <WorkspaceIcon view={key} />{tabLabels[key]}
+        </button>)}
+      </nav>
     </header>
     <div className="workspace-body">
-      {!desktop && <nav className="tool-rail" aria-label="Workspaces">
-        {tools.map(([key, label, icon]) => <button key={key} type="button"
-          aria-current={(key === 'tracks' ? inMultiplexer : view === key) ? 'page' : undefined}
-          onClick={() => onNavigate(key === 'tracks' ? lastMultiplexer : key)}>
-          <ToolIcon icon={icon} /><span>{label}</span>
-        </button>)}
-      </nav>}
       <main className="workspace-main">
-        {desktop && <nav className="workspace-nav" aria-label="Batch workspaces">
-          {workspaces.map(([key, label]) => <button key={key} type="button" aria-current={view === key ? 'page' : undefined}
-            onClick={() => onNavigate(key)}>{key === 'sources' ? 'Input' : key === 'tracks' ? 'Tracks' : label}</button>)}
-        </nav>}
-        {!desktop && inMultiplexer && <nav className="workspace-nav" aria-label="Multiplexer tabs">
-          {multiplexerTabs.map(([key, label]) => <button key={key} type="button" aria-current={view === key ? 'page' : undefined}
-            onClick={() => onNavigate(key)}>{label}</button>)}
-        </nav>}
         <h1 className="workspace-title">{workspaces.find(([key]) => key === view)?.[1]}</h1>
         {children}
       </main>
     </div>
     <footer className="workspace-footer">
       <div className="batch-toolbar">
-        <strong title={batchName}>{batchName || 'BatchMuxer'}</strong>
+        {batchName && <strong title={batchName}>{batchName}</strong>}
         <label htmlFor="workspace-destination">Destination</label>
         <input id="workspace-destination" value={destination} onChange={event => onDestination(event.target.value)} />
         <button type="button" onClick={onBrowseDestination}>Choose directory</button>

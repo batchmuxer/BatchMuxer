@@ -244,14 +244,14 @@ export function TrackWorkspace({ inspection, reference, choices, preview, catalo
         {editable && !selectedChoice && <p>Include this track to edit its output properties.</p>}
         {!!editableTracks.length && editable && <div className="form">
           <fieldset className="property-fields"><legend>General options</legend>
-          <label className="field">Track name<input placeholder={selectedChoice?.title === '' ? 'No track name' : selectedTrack.track.title ?? 'Preserve source title'}
+          <label className="field property-wide">Track name<input placeholder={selectedChoice?.title === '' ? 'No track name' : selectedTrack.track.title ?? 'Preserve source title'}
             value={editableTracks.every(item => visibleChoices[item.key].title === selectedChoice?.title) ? selectedChoice?.title ?? '' : ''}
             onChange={event => onEdit(editableTracks.map(item => item.key), { title: event.target.value || null, title_format: null })} /></label>
           <div className="row-actions">
             <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: '', title_format: null })}>Clear track name</button>
             <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: null, title_format: null })}>Preserve track name</button>
           </div>
-          <label className="field">Track name format<input ref={nameInput} maxLength={500}
+          <label className="field property-wide">Track name format<input ref={nameInput} maxLength={500}
             value={editableTracks.every(item => visibleChoices[item.key].title_format === selectedChoice?.title_format) ? selectedChoice?.title_format ?? '' : ''}
             placeholder={series ? '{episode_label} — {episode_title}' : '{title} — {track_title}'}
             onChange={event => onEdit(editableTracks.map(item => item.key), { title_format: event.target.value || null })} /></label>

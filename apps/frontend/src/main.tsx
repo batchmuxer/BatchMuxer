@@ -553,9 +553,11 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
       {view === 'sources' && <><div className="columns source-workspace">
         <Panel title={desktop ? 'Batch inputs' : 'Server files and directories'}>
           <form className="form" onSubmit={match}>
-            <Field label="Batch title"><input value={name} placeholder={defaultName || 'Use source name'}
-              onChange={event => { setName(event.target.value); changeSources(); }} /></Field>
-            <Field label="Source label"><input value={sourceLabel} onChange={event => { setSourceLabel(event.target.value); changeSources(); }} required /></Field>
+            <div className="columns source-fields">
+              <Field label="Batch title"><input value={name} placeholder={defaultName || 'Use source name'}
+                onChange={event => { setName(event.target.value); changeSources(); }} /></Field>
+              <Field label="Source label"><input value={sourceLabel} onChange={event => { setSourceLabel(event.target.value); changeSources(); }} required /></Field>
+            </div>
             <div className="segments" role="group" aria-label="Batch mode">
               {(['movie', 'series'] as Kind[]).map(mode => <button key={mode} type="button" aria-pressed={kind === mode}
                 onClick={() => { if (mode !== kind) { setKind(mode); changeSources(); } }}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}
@@ -571,7 +573,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
               </tr>)}</tbody>
             </table>{!inputPaths.length && <p className="empty">Choose files or a folder to start the batch.</p>}</div> :
             <Field label="Media paths" hint="Enter one server-side file or directory path per line.">
-              <textarea rows={6} value={paths} onChange={event => { setPaths(event.target.value); changeSources(); }} />
+              <textarea rows={4} value={paths} onChange={event => { setPaths(event.target.value); changeSources(); }} />
             </Field>}
             <label className="check-row"><input type="checkbox" checked={recursive} onChange={event => { setRecursive(event.target.checked); changeSources(); }} /> Scan subdirectories</label>
             <div className="row-actions">
