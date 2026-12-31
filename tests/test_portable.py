@@ -58,6 +58,19 @@ def test_installer_launcher_keeps_system_tool_search(tmp_path, monkeypatch):
     assert os.environ["PATH"] == system_path
 
 
+def test_single_file_portable_uses_tools_beside_the_original_launcher(tmp_path, monkeypatch):
+    home = tmp_path / "download"
+    tools = home / "tools"
+    tools.mkdir(parents=True)
+    runtime = tmp_path / "cache" / "batchmuxer-runtime"
+    runtime.mkdir(parents=True)
+    system_path = str(tmp_path / "system-bin")
+    monkeypatch.setenv("BATCHMUXER_PORTABLE_HOME", str(home))
+    monkeypatch.setenv("PATH", system_path)
+    launch.configure_tool_path(runtime)
+    assert os.environ["PATH"].split(os.pathsep) == [str(home), str(tools), system_path]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="sends SIGINT directly to the server process")
 def test_sigint_closes_queue_stream_and_exits_without_traceback(tmp_path):
     media = tmp_path / "media"

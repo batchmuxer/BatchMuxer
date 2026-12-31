@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import errno
 import os
-import shutil
 import socket
 import subprocess
 import threading
@@ -21,10 +20,15 @@ DEFAULT_PORT = 8000
 
 
 def configure_tool_path(bundle: Path) -> None:
-    if not (bundle.parent / "PORTABLE").is_file():
+    portable = os.getenv("BATCHMUXER_PORTABLE_HOME")
+    if portable:
+        home = Path(portable)
+    elif (bundle.parent / "PORTABLE").is_file():
+        home = bundle.parent
+    else:
         return
-    tools = bundle.parent / "tools"
-    directories = [bundle.parent]
+    tools = home / "tools"
+    directories = [home]
     if tools.is_dir():
         directories.append(tools)
         if os.name == "nt":
@@ -45,8 +49,7 @@ def listen(port: int | None) -> socket.socket:
 
 
 def open_browser(url: str) -> None:
-    opener = shutil.which("xdg-open")
-    if not opener or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+    if os.name != "nt" and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         return
     local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for _ in range(40):
@@ -58,8 +61,25 @@ def open_browser(url: str) -> None:
     else:
         return
     environment = {key: value for key, value in os.environ.items() if key not in ("PYTHONHOME", "PYTHONPATH", "SSL_CERT_FILE")}
-    subprocess.Popen([opener, url], env=environment, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.name == "nt":
+        try:
+            os.startfile(url)
+        except OSError:
+            pass
+        return
+
+    for program, args in (("xdg-open", [url]), ("gio", ["open", url])):
+        try:
+            browser = subprocess.Popen([program, *args], env=environment, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            continue
+        try:
+            if browser.wait(timeout=0.4) == 0:
+                return
+        except subprocess.TimeoutExpired:
+            browser.wait()
+            return
 
 
 def main() -> None:
@@ -80,8 +100,8 @@ def main() -> None:
     configured = Settings.from_env()
     roots = arguments.media_dir or configured.roots
     if not roots:
-        roots = (bundle / "media",)
-        roots[0].mkdir(exist_ok=True)
+        roots = (Path(os.environ.get("BATCHMUXER_DEFAULT_MEDIA", bundle / "media")),)
+        roots[0].mkdir(parents=True, exist_ok=True)
     data = arguments.state_dir or Path(os.environ.get("BATCHMUXER_DATA_DIR", bundle / "state")).expanduser().absolute()
     preview = Settings(roots=tuple(roots), data_dir=data, workers=configured.workers,
                        allow_network=configured.allow_network, allow_tvmaze=configured.allow_tvmaze, frontend=bundle / "web")

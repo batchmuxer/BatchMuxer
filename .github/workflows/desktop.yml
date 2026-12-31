@@ -18,11 +18,9 @@ jobs:
           - runner: ubuntu-24.04
             platform: linux-x86_64
             bundle: deb
-            archive: tar.xz
           - runner: windows-2025
             platform: windows-x86_64
             bundle: nsis
-            archive: zip
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
 
@@ -58,26 +56,70 @@ jobs:
         run: |
           rustup update stable
           npm run build --prefix apps/desktop -- --ci --bundles ${{ matrix.bundle }} --config src-tauri/tauri.release.conf.json -- --locked
-      - name: Collect the installer, portable archive and checksums
-        run: uv run --offline --no-sync python deployment/desktop/collect.py
-      - name: Smoke-test a relocated copy of the portable archive
-        shell: bash
-        run: uv run --offline --no-sync python deployment/desktop/smoke_runtime.py dist/BatchMuxer-*-portable.${{ matrix.archive }}
-      - name: Smoke-test the Linux installer payload
+      - name: Package Desktop and WebUI on Linux
         if: runner.os == 'Linux'
-        run: uv run --offline --no-sync python deployment/desktop/smoke_runtime.py dist/BatchMuxer-*.deb
-      - name: Smoke-test the installed Windows application
+        run: uv run --offline --no-sync python deployment/desktop/collect.py
+      - name: Package Desktop and WebUI on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $installer = Get-Item dist/BatchMuxer-*-setup.exe
-          $installDir = Join-Path $env:RUNNER_TEMP 'BatchMuxer installed smoke test'
-          $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
-          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
-          uv run --offline --no-sync python deployment/desktop/smoke_runtime.py (Join-Path $installDir 'batchmuxer-desktop.exe')
+          $onPath = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          if ($onPath) {
+            $nsis = $onPath.Source
+          } else {
+            $folders = @("${env:ProgramFiles(x86)}\NSIS", "$env:LOCALAPPDATA\tauri", "apps/desktop/src-tauri/target")
+            $nsis = Get-ChildItem -Path $folders -Filter makensis.exe -File -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $nsis) { throw "Could not locate the NSIS compiler used by the Tauri build." }
+          uv run --offline --no-sync python deployment/desktop/collect.py --nsis $nsis
+      - name: Smoke-test single-file Desktop portable
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          for package in dist/BatchMuxer-*-desktop-portable*; do
+            [[ "$package" == *.sha256 ]] || uv run --offline --no-sync python deployment/desktop/smoke_runtime.py --edition desktop --portable "$package"
+          done
+      - name: Smoke-test single-file WebUI portable
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          for package in dist/BatchMuxer-*-webui-portable*; do
+            [[ "$package" == *.sha256 ]] || uv run --offline --no-sync python deployment/desktop/smoke_runtime.py --edition webui --portable "$package"
+          done
+      - name: Smoke-test Linux installers
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          uv run --offline --no-sync python deployment/desktop/smoke_runtime.py --edition desktop dist/BatchMuxer-*-desktop.deb
+          uv run --offline --no-sync python deployment/desktop/smoke_runtime.py --edition webui dist/BatchMuxer-*-webui.deb
+      - name: Smoke-test the Windows installers
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          foreach ($edition in @('desktop', 'webui')) {
+            $installer = Get-Item "dist/BatchMuxer-*-$edition-setup.exe"
+            $installDir = Join-Path $env:RUNNER_TEMP "BatchMuxer $edition installed smoke test"
+            $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$installDir" -PassThru
+            if (-not $process.WaitForExit(120000)) {
+              taskkill /F /T /PID $process.Id
+              throw "$edition installer exceeded 120 seconds."
+            }
+            if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+            $name = if ($edition -eq 'desktop') { 'batchmuxer-desktop.exe' } else { 'BatchMuxer-Web.exe' }
+            uv run --offline --no-sync python deployment/desktop/smoke_runtime.py --edition $edition (Join-Path $installDir $name)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: BatchMuxer-${{ matrix.platform }}
-          path: dist/BatchMuxer-*
+          name: BatchMuxer-Desktop-${{ matrix.platform }}
+          path: dist/BatchMuxer-*-desktop*
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BatchMuxer-WebUI-${{ matrix.platform }}
+          path: dist/BatchMuxer-*-webui*
           if-no-files-found: error
           compression-level: 0

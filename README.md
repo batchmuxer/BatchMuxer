@@ -2,38 +2,39 @@
 
 <img src="logo.png" alt="BatchMuxer logo" width="80" height="80">
 
-BatchMuxer is a local batch media authoring tool for Linux and Windows. Set up tracks on a reference episode, apply those choices across a series, and review the entire batch before it enters the queue. Use it to assemble MKVs, extract subtitles or audio, and convert audio across many files. A single movie works with the same tools. Video is always copied, and your original files stay intact.
+BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It assembles Matroska files with MKVMerge, supports optional audio encoding with FFmpeg, and fetches series and episode metadata automatically from TVmaze when you request it. Review the fetched metadata and choose the fields to include.
+
+Configure tracks on one reference episode, apply those settings across a season, and make per-episode adjustments where needed. BatchMuxer also handles single movies and standalone audio or subtitle extraction. Review the exact outputs before queuing a batch. Video is always copied, and the original media stays intact.
 
 [Full documentation](https://batchmuxer.github.io/BatchMuxer/) · [Local documentation source](docs/index.html) · [Build downloads](https://github.com/batchmuxer/BatchMuxer/actions/workflows/desktop.yml)
 
 ## 1. Get BatchMuxer
 
-Open **Actions → Desktop and WebUI builds**, select a successful run, and download the artifact for your operating system. Extract GitHub's outer artifact ZIP first. Choose the installer or the portable archive. Each package contains Desktop, WebUI, and one shared Python service.
+Open **Actions → Desktop and WebUI builds** and choose a successful run. Download the **Desktop** or **WebUI** artifact for your operating system. GitHub wraps the two package options and their checksums in an outer ZIP.
 
-| Platform | Portable | Installer |
+| Platform | Single-file portable | Installer |
 | --- | --- | --- |
-| Linux x86-64 | Extract the `-portable.tar.xz` and launch `BatchMuxer` | Install the `.deb` with your package manager |
-| Windows x86-64 | Extract the `-portable.zip` and run `BatchMuxer.exe` | Run the `-setup.exe` installer |
+| Linux x86-64 | Make the `-desktop-portable` or `-webui-portable` file executable and run it | Install the edition's `.deb` with your package manager |
+| Windows x86-64 | Run the edition's `-portable.exe` | Run the edition's `-setup.exe` |
 
-Both editions use media tools supplied separately. Put them on your system's `PATH`, or place your own tool binaries next to the portable launcher or in its adjacent `tools/` folder. Keep `batchmuxer-runtime/` and the `PORTABLE` marker beside the extracted launcher.
+The portable executable unpacks its runtime into your user cache on first launch. It uses the operating system's `tar` and keeps job state beside the launcher in `batchmuxer-desktop-state/` or `batchmuxer-web-state/`. Keep the executable in a writable directory.
 
-- **Linux** uses the host's GTK 3 and WebKitGTK 4.1. On Ubuntu 24.04, the media packages are `ffmpeg` and `mkvtoolnix`, with optional `aria2` for URLs and `7zip` for archives.
-- **Windows** uses Microsoft Edge WebView2. Add the tool directories for `ffmpeg.exe`, `ffprobe.exe`, `mkvmerge.exe`, and `mkvextract.exe` to your Path. Add `aria2c.exe` and `7z.exe` for downloads and archives. The installer can fetch WebView2 if the desktop runtime is missing. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+Supply FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip separately through `PATH` or the portable launcher's adjacent `tools/` folder. Aria2 and 7-Zip are needed for URL downloads and archive extraction respectively.
 
 ## 2. Choose Desktop or WebUI
 
-Launch BatchMuxer normally for Desktop. Choose **File → Open WebUI…** to open that same service in your browser. To start directly in the browser from the extracted folder, run `./BatchMuxer --web` on Linux or `.\BatchMuxer.exe --web` in Windows PowerShell. For an installed build, run `batchmuxer-desktop --web` on Linux or `.\batchmuxer-desktop.exe --web` from the Windows installation folder.
+Both editions use the same compact workspace and Python engine.
 
-| Interface | Sign-in | File selection |
+| Edition | How to start | File selection |
 | --- | --- | --- |
-| Desktop | Opens its local workspace automatically | **Add files…** opens the OS multi-file dialog. **Add folder…** opens the folder picker. Use the native pickers for output, attachments, and archives as well. |
-| WebUI | Enter the service's access token | Browse authorized directories on the machine running BatchMuxer, or enter a server-side path. Configure those directories with `BATCHMUXER_ROOTS`. |
+| Desktop | Run the Desktop executable or open **BatchMuxer** from the app menu | Native file and folder pickers grant access to selected locations |
+| WebUI | Run the WebUI executable, or use `batchmuxer-web` on installed Linux and **BatchMuxer WebUI** from the Windows Start menu | Enter a server-side path or use **Browse server files or directories** |
 
-Desktop and WebUI share the same queue. Paste the contents of `access-token` in the WebUI sign-in form. Portable editions keep it in `state/` beside the launcher. Installed editions usually keep it in `~/.local/share/io.batchmuxer.desktop/state/` on Linux or `%LOCALAPPDATA%\io.batchmuxer.desktop\state\` on Windows. On Linux, add `--no-open` after `--web` to print the local URL and token in the terminal.
+Desktop requires GTK 3 and WebKitGTK 4.1 on Linux, or WebView2 on Windows. Standalone WebUI runs in your browser, including when the service is launched on a Linux host without a graphical desktop.
 
-If your Linux desktop has no default browser configured, open the URL printed by `--web` in your browser.
+WebUI prints a local address and an access token. Paste the token into the sign-in form. If the browser does not open automatically, visit the printed address. You can use `--no-open` to start the standalone service without opening a browser. Configure authorized directories with `BATCHMUXER_ROOTS` or repeat the `--media-dir` option.
 
-The native pickers grant the backend access to files and folders you select. BatchMuxer remembers those locations beside its job state.
+The editions keep separate queues. Desktop also offers **File → Open WebUI…** to view its own queue in a browser. For an installed Desktop copy, the token is usually in `~/.local/share/io.batchmuxer.desktop/state/access-token` on Linux or `%LOCALAPPDATA%/io.batchmuxer.desktop/state/access-token` on Windows.
 
 Both interfaces start in dark mode. Use **Light theme** in the toolbar to switch. BatchMuxer remembers your choice.
 

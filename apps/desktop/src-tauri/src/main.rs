@@ -28,7 +28,11 @@ impl ServicePaths {
         let directory = executable.parent().ok_or_else(|| io::Error::other("The executable has no parent directory."))?;
         let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default())?;
         let runtime = backend::packaged_runtime(&executable, &resources);
-        let (base, media) = if directory.join("PORTABLE").is_file() {
+        let portable_home = env::var_os("BATCHMUXER_PORTABLE_HOME").filter(|path| !path.is_empty()).map(PathBuf::from);
+        let (base, media) = if let Some(home) = portable_home {
+            let media = home.join("media");
+            (home, media)
+        } else if directory.join("PORTABLE").is_file() {
             (directory.to_path_buf(), directory.join("media"))
         } else {
             let data = dirs::data_local_dir().ok_or_else(|| io::Error::other("The local data directory could not be found."))?;
