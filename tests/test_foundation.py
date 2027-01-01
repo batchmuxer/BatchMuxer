@@ -133,10 +133,12 @@ class ModelTests(FixtureCase):
 class DiscoveryTests(FixtureCase):
     def test_recursive_sorted_deduplicated_supported_only(self):
         b = self.file("nested/b.ASS")
+        audio = self.file("nested/audio.mka")
         a = self.file("a.MKV")
+        subtitles = self.file("subtitles.mks")
         self.file("notes.txt")
         result = scan([self.root, a])
-        self.assertEqual([x.path for x in result.files], [a, b])
+        self.assertEqual([x.path for x in result.files], [a, audio, b, subtitles])
         self.assertEqual(result.warnings, ())
         self.assertEqual(a.read_bytes(), b"example")
 

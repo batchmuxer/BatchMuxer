@@ -200,7 +200,7 @@ class Scheduler:
             self.store.finish_acquisition(job.id, "cancelled", download=download, error=str(exc))
         except Exception as exc:
             error = str(exc) if isinstance(exc, BatchMuxerError) else f"acquisition failed ({type(exc).__name__})"
-            self.store.finish_acquisition(job.id, "failed", download=download, error=error)
+            self.store.finish_acquisition(job.id, "failed", download=download, error=f"{stage.capitalize()}: {error}")
         else:
             self.store.finish_acquisition(job.id, "succeeded", result=result, download=download)
 

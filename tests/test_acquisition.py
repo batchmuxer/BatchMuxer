@@ -6,6 +6,7 @@ import stat
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -175,6 +176,29 @@ class LocalAndArchiveTests(AcquisitionFixture):
         result = acquire_archive(archive, workspace=self.stage, backend="7zip")
         self.assertEqual(result.files[0].path.read_bytes(), fixture.read_bytes())
 
+    @unittest.skipUnless(any(shutil.which(n) for n in ("7z", "7zz", "7za")), "7-Zip executable unavailable")
+    def test_real_tar_and_compressed_tar_stage_the_members(self):
+        folder = self.root / "fixtures"
+        folder.mkdir()
+        fixture = folder / "துணை (1).srt"
+        fixture.write_bytes(b"subtitle data")
+        for suffix, mode in (("tar", "w"), ("tar.gz", "w:gz"), ("tar.bz2", "w:bz2"),
+                             ("tar.xz", "w:xz"), ("tgz", "w:gz")):
+            with self.subTest(suffix=suffix):
+                archive = self.root / f"feature.{suffix}"
+                with tarfile.open(archive, mode) as bundle:
+                    bundle.add(folder, arcname=".")
+                original = SourceSnapshot.from_path(archive)
+                progress = []
+                result = acquire_archive(archive, workspace=self.stage, backend="7zip",
+                                         progress=lambda done, total: progress.append((done, total)))
+                member, = result.files
+                self.assertEqual(member.path.name, fixture.name)
+                self.assertEqual(member.path.read_bytes(), fixture.read_bytes())
+                self.assertEqual(progress[-1], (member.size, member.size))
+                self.assertEqual(SourceSnapshot.from_path(archive), original)
+        self.assertFalse(list(self.stage.glob("batchmuxer-layer-*")))
+
     def test_external_listing_rejects_links_and_malformed_values(self):
         for listing in (
             "Path = ../escape\nSize = 1",
@@ -203,11 +227,20 @@ class LocalAndArchiveTests(AcquisitionFixture):
 
 class _FixtureHTTP(http.server.BaseHTTPRequestHandler):
     payload = b"synthetic test data\n"
+    slow_size = 50 * 32768
     def log_message(self, *_):
         pass
 
     def do_GET(self):
-        if self.path == "/redirect":
+        if self.path == "/slow":
+            self.send_response(200)
+            self.send_header("Content-Length", str(self.slow_size))
+            self.end_headers()
+            for _ in range(50):
+                self.wfile.write(b"x" * 32768)
+                self.wfile.flush()
+                time.sleep(.045)
+        elif self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/test")
             self.end_headers()
@@ -302,6 +335,17 @@ class URLTests(AcquisitionFixture):
         result = acquire_url(self.url + "/test", filename="file.srt", workspace=self.stage,
                              backend="aria2", allow_network=True, limits=AcquisitionLimits(timeout=20))
         self.assertEqual(result.files[0].path.read_bytes(), _FixtureHTTP.payload)
+
+    @unittest.skipUnless(shutil.which("aria2c"), "Aria2 executable unavailable")
+    def test_aria2_reports_known_total_during_transfer(self):
+        progress = []
+        result = acquire_url(self.url + "/slow", filename="feature.mkv", workspace=self.stage,
+                             backend="aria2", allow_network=True, limits=AcquisitionLimits(timeout=20),
+                             progress=lambda done, total: progress.append((done, total)))
+        size = _FixtureHTTP.slow_size
+        self.assertTrue(any(0 < done < size and total == size for done, total in progress), progress)
+        self.assertEqual(progress[-1], (size, size))
+        self.assertEqual(result.files[0].size, size)
 
     def test_aria_monitor_real_process(self):
         path = self.stage / "file.srt"

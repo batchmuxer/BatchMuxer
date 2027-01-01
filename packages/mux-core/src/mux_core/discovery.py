@@ -9,7 +9,7 @@ from .models import Contract, SourceSnapshot
 
 ANCILLARY_EXTENSIONS = frozenset({".ttf", ".otf", ".ttc", ".xml", ".chapters"})
 MEDIA_EXTENSIONS = frozenset({
-    ".mkv", ".mp4", ".m4v", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".mpg",
+    ".mkv", ".mka", ".mks", ".mp4", ".m4v", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".mpg",
     ".mpeg", ".flv", ".wmv", ".m4a", ".aac", ".ac3", ".eac3", ".dts", ".dtshd",
     ".flac", ".wav", ".mp3", ".ogg", ".opus", ".wma", ".srt", ".ass", ".ssa",
     ".vtt", ".sup", ".sub", ".idx",

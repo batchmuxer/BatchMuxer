@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
 from mux_core import __version__
-from mux_core.acquisition import AcquisitionLimits, acquire_archive, acquire_local, acquire_url
+from mux_core.acquisition import ARCHIVE_EXTENSIONS, AcquisitionLimits, ArchiveBackend, URLBackend, acquire_archive, acquire_local, acquire_url
 from mux_core.acquisition_jobs import AcquisitionJob, AcquisitionSpec, ArchiveJobSpec, URLJobSpec
 from mux_core.backends import discover_tools
 from mux_core.drafts import DraftAttachment, DraftSettings, SessionDraft, WorkspaceDocument, WorkspaceSettings, draft_inventory
@@ -70,7 +70,7 @@ class MediaListing(Contract):
 class ArchiveRequest(Contract):
     path: Path
     workspace: Path
-    backend: str = "auto"
+    backend: ArchiveBackend = "auto"
     limits: AcquisitionLimits = Field(default_factory=AcquisitionLimits)
 
 
@@ -78,7 +78,7 @@ class URLRequest(Contract):
     url: str
     filename: str
     workspace: Path
-    backend: str = "auto"
+    backend: URLBackend = "auto"
     allow_network: bool = False
     limits: AcquisitionLimits = Field(default_factory=AcquisitionLimits)
 
@@ -388,29 +388,40 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def local(request: LocalRequest):
         return acquire_local([guard().path(p) for p in request.paths], recursive=request.recursive)
 
+    def acquisition_workspace(path: Path) -> Path:
+        workspace = guard().path(path)
+        if not workspace.is_dir():
+            raise StoreError("Choose an existing directory for acquisition staging.")
+        return workspace
+
     @app.post("/api/acquire/archive", dependencies=auth)
     def archive(request: ArchiveRequest):
-        return acquire_archive(guard().path(request.path), workspace=guard().path(request.workspace),
+        return acquire_archive(guard().path(request.path), workspace=acquisition_workspace(request.workspace),
                                backend=request.backend, limits=request.limits)
 
     @app.post("/api/acquire/url", dependencies=auth)
     def download(request: URLRequest):
         if not settings.allow_network or not request.allow_network:
             raise StoreError("network acquisition disabled or not explicitly authorized")
-        return acquire_url(request.url, filename=request.filename, workspace=guard().path(request.workspace),
+        return acquire_url(request.url, filename=request.filename, workspace=acquisition_workspace(request.workspace),
                            backend=request.backend, limits=request.limits, allow_network=True)
 
     @app.post("/api/acquisition-jobs/archive", dependencies=auth, status_code=202)
     def enqueue_archive(request: ArchiveRequest) -> AcquisitionJob:
-        return store().enqueue_acquisition(ArchiveJobSpec(kind="archive", workspace=guard().path(request.workspace),
-            archive=SourceSnapshot.from_path(guard().path(request.path)), backend=request.backend, limits=request.limits))
+        path = guard().path(request.path)
+        if not path.is_file() or path.suffix.lower() not in ARCHIVE_EXTENSIONS:
+            raise StoreError("Choose an existing archive in a supported format.")
+        return store().enqueue_acquisition(ArchiveJobSpec(kind="archive", workspace=acquisition_workspace(request.workspace),
+            archive=SourceSnapshot.from_path(path), backend=request.backend, limits=request.limits))
 
     @app.post("/api/acquisition-jobs/url", dependencies=auth, status_code=202)
     def enqueue_url(request: BackgroundURLRequest) -> AcquisitionJob:
         if not settings.allow_network or not request.allow_network:
             raise StoreError("network acquisition disabled or not explicitly authorized")
+        if request.extract and Path(request.filename).suffix.lower() not in ARCHIVE_EXTENSIONS:
+            raise StoreError("Use a supported archive filename when extracting after download.")
         return store().enqueue_acquisition(URLJobSpec(kind="url", **request.model_dump(exclude={"workspace"}),
-                                                      workspace=guard().path(request.workspace)))
+                                                      workspace=acquisition_workspace(request.workspace)))
 
     @app.get("/api/acquisition-jobs", dependencies=auth)
     def acquisition_jobs() -> tuple[AcquisitionJob, ...]:
@@ -466,7 +477,11 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def inspect_draft(identifier: UUID, request: DraftRevision) -> DraftInspection:
         current = store().get_draft(identifier, request.revision)
         settings = check_draft(current.settings)
-        report = inspect_inventory(draft_inventory(settings), name=settings.name, kind=settings.kind,
+        inventory = draft_inventory(settings)
+        if not inventory.files:
+            detail = inventory.warnings[0].message if inventory.warnings else "Stage archives first and select playable media."
+            raise StoreError(f"No supported media files were found. {detail}")
+        report = inspect_inventory(inventory, name=settings.name, kind=settings.kind,
                                    options=settings.match_options)
         store().save_inspection(check_inspection(report))
         fresh_settings = settings.model_copy(update={"inspection_id": report.session.id, "template_id": None,
