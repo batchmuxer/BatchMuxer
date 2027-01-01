@@ -8,39 +8,32 @@ BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It as
 
 ## Features
 
-- Multiplex one movie or process an entire season with one output per episode.
-- Add individual files, directories, local archives, and direct media or archive URLs.
-- Scan nested directories and inspect codecs, stream properties, and source metadata with FFprobe.
-- Download with Aria2 and extract with 7-Zip through background acquisition jobs.
-- Match series inputs by episode markers such as `S01E02` or `1x02`.
-- Supply manual episode assignments, primary selections, or expected episodes through advanced matching options.
-- Select tracks from any matched source, including groups with multiple video files.
-- Apply reference episode track settings to other episodes using stream properties and source identity.
-- Override, add, replace, or omit tracks for individual episodes.
-- Set a season’s ambiguity policy to review, prefer a named source, use the first match, or omit the track.
-- Reorder output tracks by dragging or using the move controls.
-- Select, filter, and bulk-edit tracks and attachments in one workspace.
-- Edit track names, languages, flags, delay, and synchronization.
-- Set compatible MKV track options for timestamps, tags, cues, subtitles, display, color, HDR, and projection.
-- Copy audio or encode it to Opus, AAC, AC-3, E-AC-3, FLAC, Vorbis, MP3, or PCM.
-- Adjust codec-specific rate control, bitrate or quality, channel count, sample rate, gain, and filters.
-- Save and reuse audio encoder presets.
-- Include embedded attachments or add external fonts and other attachment files.
-- Extract audio or subtitles as standalone files, or assemble track-only Matroska files.
-- Set movie titles and years, series names, and individual episode reference values.
-- Enter episode reference titles in bulk with a configurable separator.
-- Find a series by TVmaze ID or name and select which episode names, descriptions, ratings, or dates to apply.
-- Choose and order TVmaze-derived tags independently of reference values.
-- Rename selected TVmaze fields before embedding them as Matroska tags.
-- Edit batch and per-episode container titles, embedded Matroska tags, and global tags XML.
-- Use format tokens in track names, reference titles, container titles, tags, filenames, and directory layouts.
-- Preview generated paths, choose filename separators, and detect existing or duplicate output paths.
-- Approve the exact resolved batch before enqueueing, with fresh approval required after changes.
-- Follow persistent jobs, progress, warnings, output paths, and logs, and cancel queued or running work.
-- Export and import editable batch settings as JSON.
-- Customize tab names and order, tab width, interface size, and font size in **View**.
-- Run in the foreground by default or start a background service with `--daemon`.
-- Run the same engine through Desktop, WebUI, CLI, Python, FastAPI, or Docker.
+- **Batch muxing and episode matching**
+  - Assemble movies or entire seasons with MKVMerge. Video stays stream-copy and source files stay intact.
+  - Match episodes by filename markers such as `S01E02` or `1x02`, or assign them manually.
+  - Apply track settings from a reference episode, make per-episode overrides, and choose how to handle ambiguous matches by season.
+
+- **Sources and acquisition**
+  - Add files, scan folders recursively, and inspect tracks and codecs with FFprobe.
+  - Stage local archives and direct URLs using Aria2 downloads and 7-Zip extraction.
+
+- **Tracks, audio, and attachments**
+  - Select tracks from any matched source, drag them into output order, and edit names, languages, flags, timing, and advanced Matroska options.
+  - Copy audio or encode it with FFmpeg to Opus, AAC, AC-3, E-AC-3, FLAC, Vorbis, MP3, or PCM. Adjust codec settings and save encoder presets.
+  - Keep embedded attachments or add external fonts and files. Extract standalone audio or subtitles, or assemble track-only MKVs.
+
+- **TVmaze, metadata, and naming**
+  - Find a series by name or ID and fetch episode titles, descriptions, ratings, and release dates. Choose, rename, and reorder the tags to embed.
+  - Edit reference titles individually or in bulk. Set container titles, episode tags, and global tags XML separately.
+  - Use format tokens in names and metadata. Preview filenames and folder layouts, choose filename separators, and flag path collisions.
+
+- **Review and queue**
+  - Review and approve the exact output plan before enqueueing. Changes require fresh approval.
+  - Follow persistent jobs, view progress and logs, and cancel queued or running work. Import or export editable batch settings as JSON.
+
+- **Desktop, WebUI, and automation**
+  - Run Desktop or WebUI on Linux and Windows as a portable executable or installer. The same engine is available through the CLI, Python, FastAPI, and Docker.
+  - Customize tab names, order, and width, along with interface and font sizes. Run in the foreground or start the service with `--daemon`.
 
 ## Downloads
 
