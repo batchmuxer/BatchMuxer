@@ -26,7 +26,7 @@ body { margin: 0; color: var(--text); background: var(--background); font: 1rem/
 a { color: var(--link); text-underline-offset: .18em; }
 a:focus-visible, summary:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
 header { background: var(--header); color: var(--header-text); }
-.masthead, .layout, footer { max-width: 78rem; margin-inline: auto; padding-inline: clamp(1rem, 4vw, 3rem); }
+.masthead, .layout { max-width: 78rem; margin-inline: auto; padding-inline: clamp(1rem, 4vw, 3rem); }
 .masthead { display: flex; align-items: center; justify-content: space-between; gap: .75rem 1.25rem; min-height: 4rem; }
 .masthead a { color: inherit; }
 .brand { display: inline-flex; align-items: center; gap: .5rem; font-weight: 700; text-decoration: none; }
@@ -34,13 +34,19 @@ header { background: var(--header); color: var(--header-text); }
 .layout { display: grid; grid-template-columns: minmax(10.5rem, 14rem) minmax(0, 52rem); gap: clamp(1.5rem, 4vw, 3rem); padding-block: 2.5rem 3rem; }
 .contents { align-self: start; position: sticky; top: 1rem; font-size: .92rem; }
 .contents nav { display: grid; border-left: 1px solid var(--line); gap: .2rem; }
-.contents a { padding: .3rem .85rem; }
+.contents a { padding: .3rem .85rem; text-decoration: none; }
+.contents a:hover { text-decoration: underline; }
+.contents a[aria-current='page'] { background: var(--code); color: var(--text); font-weight: 650; }
 h1, h2, h3 { line-height: 1.22; margin: 0 0 .65em; }
 h1 { font-size: clamp(2rem, 5vw, 3.2rem); letter-spacing: -.035em; }
 h2 { font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -.025em; }
 h3 { font-size: 1.1rem; margin-top: 1.65rem; }
 .intro { color: var(--muted); font-size: 1.12rem; }
 section { border-top: 1px solid var(--line); padding-top: 1.75rem; margin-top: 2rem; scroll-margin-top: 1rem; }
+.guide-list { list-style: none; padding: 0; }
+.guide-list li { padding-block: .5rem; }
+.guide-list a { font-weight: 650; }
+.guide-list span { display: block; color: var(--muted); }
 ol, ul { padding-inline-start: 1.4rem; }
 li + li { margin-top: .42rem; }
 p { margin: 0 0 1em; }
@@ -57,7 +63,6 @@ summary { cursor: pointer; font-weight: 600; }
 details[open] summary { margin-bottom: .5rem; }
 dt { font-weight: 650; margin-top: 1rem; }
 dd { margin: .25rem 0 0; color: var(--muted); }
-footer { border-top: 1px solid var(--line); padding-block: 1.1rem; }
 .skip { position: absolute; z-index: 2; inset-inline-start: .5rem; top: .5rem; background: var(--panel); padding: .4rem; transform: translateY(-160%); }
 .skip:focus { transform: translateY(0); }
 @media (max-width: 48rem) {

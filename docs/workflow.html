@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Prepare a movie or series batch and resolve source groups before editing tracks.">
+  <title>Sources and matching | BatchMuxer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="logo.png" type="image/png">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="masthead">
+      <a class="brand" href="index.html"><img src="logo.png" alt="" width="30" height="30">BatchMuxer</a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/batchmuxer/BatchMuxer/releases">Releases</a>
+        <a href="https://github.com/batchmuxer/BatchMuxer">Repository</a>
+      </nav>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="contents">
+      <nav aria-label="Documentation pages">
+        <a href="index.html">Overview</a>
+        <a href="installation.html">Installation</a>
+        <a href="workflow.html" aria-current="page">Sources and matching</a>
+        <a href="tracks.html">Tracks and extraction</a>
+        <a href="metadata.html">Metadata and TVmaze</a>
+        <a href="output.html">Output and queue</a>
+        <a href="deployment.html">Web service and Docker</a>
+        <a href="reference.html">CLI, API, and Python</a>
+        <a href="development.html">Development</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <h1>Sources and matching</h1>
+      <p class="intro">Prepare a movie or series batch and resolve source groups before editing tracks.</p>
+      <section id="input">
+        <h2>Add and inspect sources</h2>
+        <ol>
+          <li>Open <strong>Input</strong>, select <strong>Movie</strong> for a single group or <strong>Series</strong> for episode groups, and set the batch title and source label.</li>
+          <li>Use <strong>Add files…</strong> or <strong>Add folder…</strong> in Desktop. In WebUI, browse authorized server directories or enter one server-side path per line. Enable <strong>Scan subdirectories</strong> for nested media.</li>
+          <li>Choose <strong>Inspect &amp; match</strong> to scan supported files, probe tracks, and show grouping issues. Reinspect after changing sources or match options.</li>
+        </ol>
+        <p>Source paths can include the main video, alternate video versions, separately supplied audio, and subtitles. Desktop grants access through native pickers. Browser paths belong to the machine running the service. Settings import stores the paths and choices, so the original source locations must still be accessible.</p>
+      </section>
+      <section id="acquisition">
+        <h2>Stage archives and direct URLs</h2>
+        <ol>
+          <li>In <strong>Archives and URLs</strong>, select <strong>Archive</strong> and choose a local archive, or select <strong>Direct URL</strong> and supply the download URL and destination filename.</li>
+          <li>Choose a staging directory. For a download, enable network access on the service and select <strong>Authorize download</strong>. Select <strong>Extract after download</strong> for an archive URL.</li>
+          <li>Submit the acquisition and check progress under <strong>Queue</strong>. When the job succeeds, use <strong>Add staged sources</strong> to include the acquired paths.</li>
+        </ol>
+        <p>Aria2 handles downloads, and 7-Zip handles extraction. Acquisition jobs record progress separately from muxing jobs. The service checks the workspace and archive limits before staged media enters the batch. <a href="deployment.html#configuration">Network and path settings</a></p>
+      </section>
+      <section id="matching">
+        <h2>Match episodes and resolve alternatives</h2>
+        <p>Series matching looks for explicit <code>S01E02</code> or <code>1x02</code> markers. Files with missing, conflicting, or multi-episode markers may need manual assignment. Movie mode groups related sources into one output.</p>
+        <p>In <strong>Matching → Advanced match options</strong>, the JSON document accepts <code>assignments</code> for a <code>source_path</code> and <code>episode</code>, <code>primaries</code> for an optional primary source per group, and <code>expected_episodes</code> for missing-episode checks. Use absolute source paths and episode objects with integer <code>season</code> and <code>episode</code> values.</p>
+        <p>Multiple video sources can remain available within the same group. Choose the streams to include in <strong>Tracks</strong>. Review outliers and missing companions before moving to output.</p>
+      </section>
+      <section id="inheritance">
+        <h2>Apply reference track settings</h2>
+        <p>In <strong>Tracks</strong>, open the episode navigator and choose the reference episode. Its selected tracks, track order, and properties are matched across the batch using source identity and stream characteristics. Numeric track indices can differ across episodes.</p>
+        <p>Use <strong>Episode overrides</strong> to adjust an individual episode. Override only the relevant tracks or properties and inspect inherited results. Use season ambiguity policies to keep unresolved choices for review, prefer a named source, take the first match, or omit the ambiguous track.</p>
+        <p>Continue with <a href="tracks.html">track controls</a>, <a href="metadata.html">metadata</a>, and <a href="output.html">output review</a>.</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

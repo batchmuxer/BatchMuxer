@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Arrange streams, set Matroska track properties, encode audio, and manage attachments.">
+  <title>Tracks and extraction | BatchMuxer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="logo.png" type="image/png">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="masthead">
+      <a class="brand" href="index.html"><img src="logo.png" alt="" width="30" height="30">BatchMuxer</a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/batchmuxer/BatchMuxer/releases">Releases</a>
+        <a href="https://github.com/batchmuxer/BatchMuxer">Repository</a>
+      </nav>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="contents">
+      <nav aria-label="Documentation pages">
+        <a href="index.html">Overview</a>
+        <a href="installation.html">Installation</a>
+        <a href="workflow.html">Sources and matching</a>
+        <a href="tracks.html" aria-current="page">Tracks and extraction</a>
+        <a href="metadata.html">Metadata and TVmaze</a>
+        <a href="output.html">Output and queue</a>
+        <a href="deployment.html">Web service and Docker</a>
+        <a href="reference.html">CLI, API, and Python</a>
+        <a href="development.html">Development</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <h1>Tracks and extraction</h1>
+      <p class="intro">Arrange streams, set Matroska track properties, encode audio, and manage attachments.</p>
+      <section id="selection">
+        <h2>Select and reorder output tracks</h2>
+        <p>The source table shows the assets in the selected movie or episode. The tracks table shows type, stream index, originating file, codec, language, title, channels, and flags. Use the filter to narrow the list and the checkboxes to decide which tracks enter the output.</p>
+        <p>Drag the handle beside an included track’s output position, or use the move buttons in its property pane. Select multiple tracks for bulk changes. Use <strong>Use highlighted only</strong> when the current selection should replace the existing output track list.</p>
+        <p>Open <strong>Track properties</strong> to preserve or edit the name, a name format, language, and default, forced, enabled, original, commentary, and accessibility flags. Adjust delay and synchronization for the tracks that need them.</p>
+      </section>
+      <section id="audio">
+        <h2>Copy or encode audio</h2>
+        <p>Video remains stream-copy. For each audio track, choose <strong>Copy</strong> to preserve the audio stream or select Opus, AAC, AC-3, E-AC-3, FLAC, Vorbis, MP3, or PCM.</p>
+        <p>The selected codec determines which controls are available. These can include bitrate or quality, CBR or VBR, channel count and downmix, sample rate, gain, and high-pass or low-pass filtering. Opus also exposes its application mode and frame duration. Use <strong>Encoder presets</strong> to save and reapply a compatible configuration.</p>
+      </section>
+      <section id="matroska-options">
+        <h2>Advanced Matroska track options</h2>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Category</th><th scope="col">Available controls</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Timing and muxing</th><td>Cues, timestamp stretch, default duration or frame rate, and external timestamp files.</td></tr>
+            <tr><th scope="row">Tags and flags</th><td>Copy source track tags or supply track-specific XML. Set text description and accessibility flags where applicable.</td></tr>
+            <tr><th scope="row">Audio</th><td>AAC SBR, emphasis, DTS core selection, and supported dialog normalization settings.</td></tr>
+            <tr><th scope="row">Subtitles</th><td>Character set for supported text formats and compression for supported bitmap subtitles.</td></tr>
+            <tr><th scope="row">Video</th><td>FourCC, display dimensions or aspect ratio, cropping metadata, field order, stereoscopy, color characteristics, HDR fields, and projection.</td></tr>
+          </tbody>
+        </table></div>
+        <p>These settings depend on the current stream and codec. Display and cropping settings control Matroska track metadata while preserving the encoded video stream. Review the resolved settings before assembly.</p>
+      </section>
+      <section id="attachments">
+        <h2>Attachments and standalone extraction</h2>
+        <p>Check embedded attachments in the tracks table or add fonts and other files in <strong>External attachments</strong>. Check the resulting names and attachment entries before approving the Matroska output.</p>
+        <p>For standalone extraction, choose <strong>Standalone audio and subtitle files</strong> in <strong>Output</strong>. Select audio, subtitles, or both. The source or selected audio codec determines the format and extension. Each selected supported track gets its own file.</p>
+        <p>To retain Matroska flags, tags, sync settings, or attachments with audio-only or subtitle-only media, choose <strong>Matroska file</strong> with the desired tracks selected.</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

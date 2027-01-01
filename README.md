@@ -2,65 +2,71 @@
 
 <img src="logo.png" alt="BatchMuxer logo" width="80" height="80">
 
-BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It assembles Matroska files with MKVMerge, supports optional audio encoding with FFmpeg, and fetches series and episode metadata automatically from TVmaze when you request it. Review the fetched metadata and choose the fields to include.
+BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It assembles Matroska files with MKVMerge, optionally encodes audio with FFmpeg, and fetches series and episode metadata from TVmaze. Video always stays stream-copy, and source files stay intact.
 
-Configure tracks on one reference episode, apply those settings across a season, and make per-episode adjustments where needed. BatchMuxer also handles single movies and standalone audio or subtitle extraction. Review the exact outputs before queuing a batch. Video is always copied, and the original media stays intact.
+[Download from GitHub Releases](https://github.com/batchmuxer/BatchMuxer/releases) · [Read the documentation](https://batchmuxer.github.io/BatchMuxer/) · [Browse the local guide](docs/index.html)
 
-[Full documentation](https://batchmuxer.github.io/BatchMuxer/) · [Local documentation source](docs/index.html) · [Build downloads](https://github.com/batchmuxer/BatchMuxer/actions/workflows/desktop.yml)
+## Features
 
-## 1. Get BatchMuxer
+- Multiplex one movie or process an entire season with one output per episode.
+- Add individual files, directories, local archives, and direct media or archive URLs.
+- Scan nested directories and inspect codecs, stream properties, and source metadata with FFprobe.
+- Download with Aria2 and extract with 7-Zip through background acquisition jobs.
+- Match series inputs by episode markers such as `S01E02` or `1x02`.
+- Supply manual episode assignments, primary selections, or expected episodes through advanced matching options.
+- Select tracks from any matched source, including groups with multiple video files.
+- Apply reference episode track settings to other episodes using stream properties and source identity.
+- Override, add, replace, or omit tracks for individual episodes.
+- Set a season’s ambiguity policy to review, prefer a named source, use the first match, or omit the track.
+- Reorder output tracks by dragging or using the move controls.
+- Select, filter, and bulk-edit tracks and attachments in one workspace.
+- Edit track names, languages, flags, delay, and synchronization.
+- Set compatible MKV track options for timestamps, tags, cues, subtitles, display, color, HDR, and projection.
+- Copy audio or encode it to Opus, AAC, AC-3, E-AC-3, FLAC, Vorbis, MP3, or PCM.
+- Adjust codec-specific rate control, bitrate or quality, channel count, sample rate, gain, and filters.
+- Save and reuse audio encoder presets.
+- Include embedded attachments or add external fonts and other attachment files.
+- Extract audio or subtitles as standalone files, or assemble track-only Matroska files.
+- Set movie titles and years, series names, and individual episode reference values.
+- Enter episode reference titles in bulk with a configurable separator.
+- Find a series by TVmaze ID or name and select which episode names, descriptions, ratings, or dates to apply.
+- Choose and order TVmaze-derived tags independently of reference values.
+- Edit batch and per-episode container titles, embedded Matroska tags, and global tags XML.
+- Use format tokens in track names, reference titles, container titles, tags, filenames, and directory layouts.
+- Preview generated paths, choose filename separators, and detect existing or duplicate output paths.
+- Approve the exact resolved batch before enqueueing, with fresh approval required after changes.
+- Follow persistent jobs, progress, warnings, output paths, and logs, and cancel queued or running work.
+- Export and import editable batch settings as JSON.
+- Switch between dark and light themes and resume work across the compact workspace tabs.
+- Run the same engine through Desktop, WebUI, CLI, Python, FastAPI, or Docker.
 
-Open **Actions → Desktop and WebUI builds** and choose a successful run. Download the **Desktop** or **WebUI** artifact for your operating system. GitHub wraps the two package options and their checksums in an outer ZIP.
+## Downloads
 
-| Platform | Single-file portable | Installer |
+| Platform | Portable | Installer |
 | --- | --- | --- |
-| Linux x86-64 | Make the `-desktop-portable` or `-webui-portable` file executable and run it | Install the edition's `.deb` with your package manager |
-| Windows x86-64 | Run the edition's `-portable.exe` | Run the edition's `-setup.exe` |
+| Linux x86-64 | Make the `-desktop-portable` or `-webui-portable` file executable and run it | Install the edition’s `.deb` |
+| Windows x86-64 | Run the edition’s `-portable.exe` | Run the edition’s `-setup.exe` |
 
-The portable executable unpacks its runtime into your user cache on first launch. It uses the operating system's `tar` and keeps job state beside the launcher in `batchmuxer-desktop-state/` or `batchmuxer-web-state/`. Keep the executable in a writable directory.
+Desktop opens a native window with system file pickers. Standalone WebUI prints the browser address and access token in its terminal. On Linux, the installed browser launcher is `batchmuxer-web`. Desktop also offers **File → Open WebUI…** to open its own queue in the browser.
 
-Supply FFmpeg, FFprobe, MKVToolNix, Aria2, and 7-Zip separately through `PATH` or the portable launcher's adjacent `tools/` folder. Aria2 and 7-Zip are needed for URL downloads and archive extraction respectively.
+Supply **FFmpeg**, **FFprobe**, and **MKVToolNix** through `PATH` or the portable executable’s adjacent `tools/` folder. Add Aria2 for URL downloads and 7-Zip for archives. Check **Input → Media tools** after starting BatchMuxer. [Installation and requirements](docs/installation.html)
 
-## 2. Choose Desktop or WebUI
+## First batch
 
-Both editions use the same compact workspace and Python engine.
+1. Open **Input**, choose **Movie** or **Series**, add source paths, and select **Inspect & match**.
+2. Check **Matching**. Open **Tracks**, select a reference episode for a series, and choose the tracks, attachments, and audio processing.
+3. Use **Metadata** for reference values and optional embedded tags. Set the destination and naming rules in **Output**.
+4. Select **Review outputs**, verify paths and track settings, then approve and enqueue. Open **Queue** to follow processing.
 
-| Edition | How to start | File selection |
-| --- | --- | --- |
-| Desktop | Run the Desktop executable or open **BatchMuxer** from the app menu | Native file and folder pickers grant access to selected locations |
-| WebUI | Run the WebUI executable, or use `batchmuxer-web` on installed Linux and **BatchMuxer WebUI** from the Windows Start menu | Enter a server-side path or use **Browse server files or directories** |
+Series names can use `{series} {episode_label} - {episode_title}`. Use **File → Export settings** to save the editable configuration. [Batch workflow](docs/workflow.html) · [Metadata and TVmaze](docs/metadata.html) · [Naming, approval, and queue](docs/output.html)
 
-Desktop requires GTK 3 and WebKitGTK 4.1 on Linux, or WebView2 on Windows. Standalone WebUI runs in your browser, including when the service is launched on a Linux host without a graphical desktop.
+## Documentation
 
-WebUI prints a local address and an access token. Paste the token into the sign-in form. If the browser does not open automatically, visit the printed address. You can use `--no-open` to start the standalone service without opening a browser. Configure authorized directories with `BATCHMUXER_ROOTS` or repeat the `--media-dir` option.
-
-The editions keep separate queues. Desktop also offers **File → Open WebUI…** to view its own queue in a browser. For an installed Desktop copy, the token is usually in `~/.local/share/io.batchmuxer.desktop/state/access-token` on Linux or `%LOCALAPPDATA%/io.batchmuxer.desktop/state/access-token` on Windows.
-
-Both interfaces start in dark mode. Use **Light theme** in the toolbar to switch. BatchMuxer remembers your choice.
-
-## 3. Run your first batch
-
-1. Open **Input**. Select **Series** to process episodes, or **Movie** for a single film. Add the video and any companion audio or subtitles.
-2. Choose **Inspect & match**. Episode filenames like `Demo.S01E01.mkv` help group sources. Resolve any matching issues before proceeding.
-3. Open **Tracks**. Select a reference episode for a series. Keep and reorder the tracks you want, choose audio processing, and add per-episode overrides or attachments as needed.
-4. Open **Output**. Choose **Matroska file** for one MKV per episode or **Standalone audio and subtitle files** to extract individual tracks. Pick a destination and check the generated filenames.
-5. Choose **Review outputs**, confirm the exact paths and settings, then approve and enqueue. Follow each item in **Queue** for progress, cancellation, and logs.
-
-To name series outputs, try `{series} {episode_label} - {episode_title}`. Edit the title lookup values in **Metadata**. You can define track names, container titles, and embedded tags separately. **File → Export settings** saves an editable JSON file, which you can reopen using **Import settings**.
-
-## 4. If something goes wrong
-
-- **Missing media tool** — Open **Input → Media tools**. Check your media tools on `PATH`, or check the adjacent `tools/` folder in a portable copy. Restart the backend after changing `PATH`.
-- **Location rejected** — On Desktop, select it with the appropriate native picker. In the WebUI, select a server path inside a configured root. Keep media and outputs outside the service state directory.
-- **Output already exists** — Choose a fresh filename or destination and review the new plan.
-- **Stopping the app** — Closing a desktop window or browser tab leaves the backend running. In a terminal running the Python service, press **Ctrl+C** to shut it down cleanly.
-
-The full guide covers [Desktop and WebUI setup](https://batchmuxer.github.io/BatchMuxer/#interfaces), [series matching and per-episode overrides](https://batchmuxer.github.io/BatchMuxer/#series), [track extraction and audio encoding](https://batchmuxer.github.io/BatchMuxer/#tracks), [metadata and TVmaze](https://batchmuxer.github.io/BatchMuxer/#metadata), [command-line approval](https://batchmuxer.github.io/BatchMuxer/#cli), and [Docker deployment](https://batchmuxer.github.io/BatchMuxer/#server).
-
-## Development and publishing
-
-Use Python 3.12+, uv, Node.js 24, and the media tools on `PATH`. Run `uv sync --all-packages --locked`, then `npm ci --prefix apps/frontend` and `npm run build --prefix apps/frontend`. For basic diagnostics run `uv run batchmuxer doctor`. The [developer guide](https://batchmuxer.github.io/BatchMuxer/#development) lists build commands and packaging checks.
-
-BatchMuxer uses one UI-independent Python engine for the CLI and FastAPI server. React and Tauri share the UI. Preserve video stream copy, read-only sources, immutable exact-plan approval, and non-overwriting output publication. Keep tool arguments in vectors with timeouts, and keep FFprobe stream indices distinct from MKVMerge track IDs. Use small local fixtures and require approval before running media-writing tests. Keep credentials, caches, databases, and generated media out of Git. Push only with the project owner's approval.
-
-To publish the documentation, select **GitHub Actions** as the source in **Settings → Pages**, then run **Documentation website** on the default branch. The workflow publishes the static `docs/` directory. [GitHub Pages setup](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+- [Installation, tools, and troubleshooting](docs/installation.html)
+- [Batch sources and episode matching](docs/workflow.html)
+- [Tracks, attachments, audio, and extraction](docs/tracks.html)
+- [Metadata, TVmaze, and Matroska tags](docs/metadata.html)
+- [Output naming, approval, and jobs](docs/output.html)
+- [Web service, environment settings, and Docker](docs/deployment.html)
+- [CLI, HTTP API, and Python library](docs/reference.html)
+- [Repository layout, testing, and release builds](docs/development.html)

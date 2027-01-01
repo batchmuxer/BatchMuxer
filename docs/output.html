@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Control the destination and naming, review the resolved outputs, and monitor processing.">
+  <title>Output, approval, and queue | BatchMuxer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="logo.png" type="image/png">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="masthead">
+      <a class="brand" href="index.html"><img src="logo.png" alt="" width="30" height="30">BatchMuxer</a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/batchmuxer/BatchMuxer/releases">Releases</a>
+        <a href="https://github.com/batchmuxer/BatchMuxer">Repository</a>
+      </nav>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="contents">
+      <nav aria-label="Documentation pages">
+        <a href="index.html">Overview</a>
+        <a href="installation.html">Installation</a>
+        <a href="workflow.html">Sources and matching</a>
+        <a href="tracks.html">Tracks and extraction</a>
+        <a href="metadata.html">Metadata and TVmaze</a>
+        <a href="output.html" aria-current="page">Output and queue</a>
+        <a href="deployment.html">Web service and Docker</a>
+        <a href="reference.html">CLI, API, and Python</a>
+        <a href="development.html">Development</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <h1>Output, approval, and queue</h1>
+      <p class="intro">Control the destination and naming, review the resolved outputs, and monitor processing.</p>
+      <section id="layout">
+        <h2>Choose the destination and output type</h2>
+        <p>The destination field stays at the bottom of the workspace. Use <strong>Output</strong> to choose one Matroska file per movie or episode, or individual audio and subtitle files. Keep outputs in a writable destination with room for processing and validation.</p>
+        <p>Use <strong>Flat layout</strong> to write directly under the destination. For series, <strong>Show and season folders</strong> supplies a relative folder pattern. Set the separator to preserve spaces or use a period, an underscore, a hyphen, or normalized spaces.</p>
+      </section>
+      <section id="formatting">
+        <h2>Format tokens</h2>
+        <pre><code>Filename   {series} {episode_label} - {episode_title}
+      Folders    {series}/Season {season_number:02}
+      Track name {episode_title} — {track_codec}</code></pre>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Fields</th><th scope="col">Values</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>{title}</code>, <code>{series}</code>, <code>{year}</code>, <code>{year_suffix}</code></th><td>Batch, movie, or series names and year.</td></tr>
+            <tr><th scope="row"><code>{season_number:02}</code>, <code>{episode_number:02}</code>, <code>{episode_label}</code></th><td>Numbered season and episode fields, and the combined label such as <code>S02E03</code>.</td></tr>
+            <tr><th scope="row"><code>{episode_title}</code>, <code>{release_date}</code>, <code>{rating}</code></th><td>Reference metadata supplied manually or through lookup.</td></tr>
+            <tr><th scope="row"><code>{resolution}</code>, <code>{videoCodec}</code>, <code>{audioCodec}</code></th><td>Resolved output stream properties.</td></tr>
+            <tr><th scope="row"><code>{track_title}</code>, <code>{track_language}</code>, <code>{track_codec}</code></th><td>Context for naming a selected track.</td></tr>
+          </tbody>
+        </table></div>
+        <p>Use the token picker for the active field. Check every resulting name in the preview. Path validation sanitizes filename components and checks for collisions and conflicting destinations. If a collision appears, change the filename or destination and review again.</p>
+      </section>
+      <section id="approval">
+        <h2>Review, approve, and enqueue</h2>
+        <ol>
+          <li>Choose <strong>Review outputs</strong> and inspect the exact paths, track order, copy and encode steps, metadata, overrides, and outstanding matching issues.</li>
+          <li>Confirm that review and approve the resolved plan. Approval applies to its digest. When settings or source snapshots change, create and approve a fresh plan.</li>
+          <li>Enqueue the approved jobs. BatchMuxer validates each output before publishing it and rejects existing destination files.</li>
+        </ol>
+      </section>
+      <section id="queue">
+        <h2>Monitor jobs</h2>
+        <p>Open <strong>Queue</strong> to see acquisition and muxing stages, progress, job state, warnings, output paths, and logs. Cancel queued or running work from the corresponding entry. For a failed item, inspect its log, address the issue, and review the updated batch before submitting it again.</p>
+        <p>Closing the native window or browser tab leaves the backend running. Use <strong>File → Export settings</strong> or <kbd>Ctrl</kbd>+<kbd>S</kbd> to save editable choices. Use <strong>Import settings</strong> or <kbd>Ctrl</kbd>+<kbd>O</kbd> to restore selections and review the sources again.</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

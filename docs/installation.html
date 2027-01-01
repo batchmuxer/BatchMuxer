@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Choose a release, start the edition that fits your workflow, and confirm the media tools are available.">
+  <title>Installation and troubleshooting | BatchMuxer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="logo.png" type="image/png">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="masthead">
+      <a class="brand" href="index.html"><img src="logo.png" alt="" width="30" height="30">BatchMuxer</a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/batchmuxer/BatchMuxer/releases">Releases</a>
+        <a href="https://github.com/batchmuxer/BatchMuxer">Repository</a>
+      </nav>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="contents">
+      <nav aria-label="Documentation pages">
+        <a href="index.html">Overview</a>
+        <a href="installation.html" aria-current="page">Installation</a>
+        <a href="workflow.html">Sources and matching</a>
+        <a href="tracks.html">Tracks and extraction</a>
+        <a href="metadata.html">Metadata and TVmaze</a>
+        <a href="output.html">Output and queue</a>
+        <a href="deployment.html">Web service and Docker</a>
+        <a href="reference.html">CLI, API, and Python</a>
+        <a href="development.html">Development</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <h1>Installation and troubleshooting</h1>
+      <p class="intro">Choose a release, start the edition that fits your workflow, and confirm the media tools are available.</p>
+      <section id="packages">
+        <h2>Choose a package</h2>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Platform</th><th scope="col">Portable</th><th scope="col">Installer</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Linux x86-64</th><td>Executable ending in <code>-desktop-portable</code> or <code>-webui-portable</code></td><td>Edition-specific <code>.deb</code></td></tr>
+            <tr><th scope="row">Windows x86-64</th><td>Edition-specific <code>-portable.exe</code></td><td>Edition-specific <code>-setup.exe</code></td></tr>
+          </tbody>
+        </table></div>
+        <p>Desktop opens a native window. Standalone WebUI starts a browser service and keeps its own queue. Both use the same engine and batch workflow. Select the appropriate file for the edition and operating system. <a href="https://github.com/batchmuxer/BatchMuxer/releases">GitHub Releases</a></p>
+        <p>Each download has an adjacent <code>.sha256</code> file. Check it with <code>sha256sum -c &lt;checksum-file&gt;</code> on Linux. On Windows, compare the hash from <code>Get-FileHash -Algorithm SHA256 &lt;package&gt;</code> with the checksum.</p>
+      </section>
+      <section id="setup">
+        <h2>Start on Linux</h2>
+        <p>Place the portable binary in a writable directory. Run <code>chmod +x &lt;portable-file&gt;</code> and launch it with <code>./&lt;portable-file&gt;</code>. The first launch extracts the runtime to the account’s cache using the system <code>tar</code> and <code>xz</code>.</p>
+        <p>Install a <code>.deb</code> with the system package manager. Open Desktop from the application menu or run <code>batchmuxer-desktop</code>. Start the installed browser edition with <code>batchmuxer-web</code>.</p>
+        <p>Desktop relies on GTK 3 and WebKitGTK 4.1. Standalone WebUI can run without a graphical session.</p>
+        <h3>Start on Windows</h3>
+        <p>Run the chosen <code>-portable.exe</code> from a writable directory, or run <code>-setup.exe</code> and open the edition from the Start menu. The portable runtime extracts with Windows <code>tar.exe</code>. Desktop requires WebView2. <a href="https://developer.microsoft.com/en-us/microsoft-edge/webview2/">Microsoft WebView2 Runtime</a></p>
+        <h3>Open the browser workspace</h3>
+        <p>Visit the local URL printed by the WebUI launcher and paste the printed access token into the sign-in form. Use <code>--no-open</code> to keep startup in the terminal. For Desktop’s own queue in a browser, choose <strong>File → Open WebUI…</strong> and use Desktop’s <code>access-token</code> file.</p>
+      </section>
+      <section id="tools">
+        <h2>Media tools</h2>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Tool</th><th scope="col">Purpose</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">FFprobe</th><td>Inspect streams, codecs, dispositions, and source metadata. Validate finished outputs.</td></tr>
+            <tr><th scope="row">FFmpeg</th><td>Encode selected audio and copy compatible streams into standalone output files.</td></tr>
+            <tr><th scope="row">MKVMerge</th><td>Identify Matroska track IDs and assemble the final MKV.</td></tr>
+            <tr><th scope="row">MKVExtract</th><td>Extract supported Matroska-native formats that need MKVToolNix.</td></tr>
+            <tr><th scope="row">Aria2</th><td>Download direct media or archive URLs when enabled.</td></tr>
+            <tr><th scope="row">7-Zip</th><td>Inspect and extract local or staged archives.</td></tr>
+          </tbody>
+        </table></div>
+        <p>Provide the executables through <code>PATH</code>, or place them alongside the portable launcher or in its <code>tools/</code> directory. Check <strong>Input → Media tools</strong> or run <code>uv run batchmuxer doctor</code> from a configured source checkout. Restart the backend after changing tool locations.</p>
+      </section>
+      <section id="state">
+        <h2>State and startup problems</h2>
+        <ul>
+          <li>Portable Desktop uses <code>batchmuxer-desktop-state/</code> beside its executable. Portable WebUI uses <code>batchmuxer-web-state/</code>.</li>
+          <li>Installed Desktop defaults to <code>~/.local/share/io.batchmuxer.desktop/state/</code> on Linux and <code>%LOCALAPPDATA%/io.batchmuxer.desktop/state/</code> on Windows.</li>
+          <li>Installed WebUI defaults to <code>~/.local/share/batchmuxer-web/state/</code> on Linux and <code>%LOCALAPPDATA%/batchmuxer-web/state/</code> on Windows.</li>
+          <li>For Windows portable DLL startup errors, use the current package with the compact runtime cache under <code>%LOCALAPPDATA%/BatchMuxer/c/</code>. Desktop startup details appear in <code>launcher-*.log</code> in its state directory.</li>
+          <li>If the browser does not open, open the printed URL manually. If a path is rejected, select it using the native Desktop picker or see <a href="deployment.html#configuration">authorized server roots</a>.</li>
+          <li>Let active jobs finish before closing a backend for an upgrade. Keep databases, tokens, and logs in the state directory and processed media in a separate destination.</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

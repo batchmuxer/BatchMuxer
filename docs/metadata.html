@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Control reference values, imported episode details, container titles, and embedded tags independently.">
+  <title>Metadata and TVmaze | BatchMuxer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="logo.png" type="image/png">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="masthead">
+      <a class="brand" href="index.html"><img src="logo.png" alt="" width="30" height="30">BatchMuxer</a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/batchmuxer/BatchMuxer/releases">Releases</a>
+        <a href="https://github.com/batchmuxer/BatchMuxer">Repository</a>
+      </nav>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="contents">
+      <nav aria-label="Documentation pages">
+        <a href="index.html">Overview</a>
+        <a href="installation.html">Installation</a>
+        <a href="workflow.html">Sources and matching</a>
+        <a href="tracks.html">Tracks and extraction</a>
+        <a href="metadata.html" aria-current="page">Metadata and TVmaze</a>
+        <a href="output.html">Output and queue</a>
+        <a href="deployment.html">Web service and Docker</a>
+        <a href="reference.html">CLI, API, and Python</a>
+        <a href="development.html">Development</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <h1>Metadata and TVmaze</h1>
+      <p class="intro">Control reference values, imported episode details, container titles, and embedded tags independently.</p>
+      <section id="reference">
+        <h2>Reference values</h2>
+        <p>Use <strong>Metadata</strong> to set a movie title and year, series title, or per-episode reference titles and dates. Reference values are available to filename, directory, track-name, and metadata formats. Entering a reference title changes the value used by <code>{episode_title}</code>. Set the container title separately if it should appear inside the MKV.</p>
+        <p>Under <strong>Bulk reference titles</strong>, select episodes in the reference table. Enter one title per line or set a custom separator, then apply the list and check the resulting per-episode titles. <strong>Reference title format</strong> can transform the reference title before another field uses it.</p>
+      </section>
+      <section id="tvmaze">
+        <h2>TVmaze lookup</h2>
+        <ol>
+          <li>Inspect a series and open <strong>Metadata → TVmaze episode lookup</strong>.</li>
+          <li>Enter a TVmaze show ID directly or search by series name and choose a result.</li>
+          <li>Fetch episode details and review the season, episode, name, description, rating, and release date. Use the sort controls to compare entries.</li>
+          <li>Select the episodes and reference fields to apply. To embed tags, select the tag fields and arrange them in the displayed order.</li>
+          <li>Apply the selected changes and verify them in the metadata editor and output review.</li>
+        </ol>
+        <p>Lookup contacts TVmaze when requested and uses the inspected episode numbers to align results. Set <code>BATCHMUXER_ALLOW_TVMAZE=0</code> to disable lookup in the service. <a href="https://www.tvmaze.com/api">TVmaze API</a></p>
+      </section>
+      <section id="embedded">
+        <h2>Matroska container titles and tags</h2>
+        <ul>
+          <li>Set a batch container title or a separate title for an individual episode. Enable formatting when the field should expand tokens.</li>
+          <li>Set, edit, override, or omit named Matroska tags. Check inherited values when editing an episode.</li>
+          <li>Load or edit global Matroska tags XML when structured container tags are needed.</li>
+          <li>Set track titles, track-level tags, and language in <a href="tracks.html">Tracks</a>. Container metadata and track metadata have separate controls.</li>
+        </ul>
+        <p>Verify which values appear in the Matroska output preview. Choose <a href="output.html#formatting">format tokens</a> for repeated names and values.</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Set up the workspace, verify changes, and build the desktop and browser releases.">
+  <title>Repository and release builds | BatchMuxer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="logo.png" type="image/png">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="masthead">
+      <a class="brand" href="index.html"><img src="logo.png" alt="" width="30" height="30">BatchMuxer</a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/batchmuxer/BatchMuxer/releases">Releases</a>
+        <a href="https://github.com/batchmuxer/BatchMuxer">Repository</a>
+      </nav>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="contents">
+      <nav aria-label="Documentation pages">
+        <a href="index.html">Overview</a>
+        <a href="installation.html">Installation</a>
+        <a href="workflow.html">Sources and matching</a>
+        <a href="tracks.html">Tracks and extraction</a>
+        <a href="metadata.html">Metadata and TVmaze</a>
+        <a href="output.html">Output and queue</a>
+        <a href="deployment.html">Web service and Docker</a>
+        <a href="reference.html">CLI, API, and Python</a>
+        <a href="development.html" aria-current="page">Development</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <h1>Repository and release builds</h1>
+      <p class="intro">Set up the workspace, verify changes, and build the desktop and browser releases.</p>
+      <section id="layout">
+        <h2>Repository layout</h2>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Directory</th><th scope="col">Responsibility</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>packages/mux-core/</code></th><td>Scanning, probing, matching, track selection, metadata, planning, muxing, validation, scheduling, and Alembic migrations.</td></tr>
+            <tr><th scope="row"><code>packages/mux-cli/</code></th><td>Typer commands for diagnostics, reviewing settings, approval, execution, and queue control.</td></tr>
+            <tr><th scope="row"><code>packages/mux-server/</code></th><td>FastAPI, path authorization, batch settings revisions, approval, persistence, and queue events.</td></tr>
+            <tr><th scope="row"><code>apps/frontend/</code></th><td>Shared React workspace and frontend tests.</td></tr>
+            <tr><th scope="row"><code>apps/desktop/</code></th><td>Tauri window, native pickers, and local backend startup.</td></tr>
+            <tr><th scope="row"><code>deployment/</code></th><td>Docker, runtime staging, portable launchers, installers, and package smoke checks.</td></tr>
+            <tr><th scope="row"><code>tests/</code>, <code>docs/</code></th><td>Python and integration coverage, plus the static documentation site.</td></tr>
+          </tbody>
+        </table></div>
+        <p>Both interfaces share the Python core. FFprobe stream indices and MKVMerge track IDs are mapped separately. Execution verifies approval and source snapshots, copies video, validates outputs, and publishes to unused paths. SQLite stores batch revisions, approvals, acquisitions, jobs, and queue state.</p>
+      </section>
+      <section id="setup">
+        <h2>Set up the checkout</h2>
+        <p>Use Python 3.12 or newer, uv, Node.js 24, and the needed media tools on <code>PATH</code>. Native builds additionally require Rust and the platform’s Tauri build prerequisites. <a href="https://v2.tauri.app/start/prerequisites/">Tauri prerequisites</a></p>
+        <pre><code>uv sync --all-packages --locked
+      npm ci --prefix apps/frontend
+      npm run build --prefix apps/frontend
+      uv run batchmuxer doctor</code></pre>
+        <p>Run the backend using the <a href="deployment.html#source-service">source service setup</a>. Build the frontend before launching the native project, and configure the development backend with the desired media roots and state.</p>
+      </section>
+      <section id="testing">
+        <h2>Verify changes</h2>
+        <pre><code>npm test --prefix apps/frontend
+      uv run pytest -q tests/test_portable.py
+      uv run pytest --collect-only -q</code></pre>
+        <p>Use isolated state and test paths for both graphical and backend checks. Reserve mux-writing integration tests for inputs and resolved plans that have been explicitly approved. Package smoke checks exercise genuine relocated executables, authentication, the queue, and media tool discovery.</p>
+        <pre><code>uv run --offline --no-sync python deployment/desktop/smoke_runtime.py --edition desktop --portable &lt;portable-executable&gt;
+      uv run --offline --no-sync python deployment/desktop/smoke_runtime.py --edition webui &lt;webui-installer.deb&gt;</code></pre>
+      </section>
+      <section id="releases">
+        <h2>Build release packages</h2>
+        <p>Build the frontend first and stage the shared runtime into a fresh directory. On Ubuntu:</p>
+        <pre><code>npm ci --prefix apps/desktop
+      uv run --offline --no-sync python deployment/portable/build.py --stage apps/desktop/src-tauri/release-runtime
+      npm run build --prefix apps/desktop -- --ci --bundles deb --config src-tauri/tauri.release.conf.json -- --locked
+      uv run --offline --no-sync python deployment/desktop/collect.py</code></pre>
+        <p>On Windows, stage a uv-managed Python 3.12 runtime, build with <code>--bundles nsis</code>, and pass <code>--nsis</code> with the <code>makensis.exe</code> path to the collector. Check installer and portable output separately. Single-file releases append a compressed runtime to a small launcher. The launcher keeps Windows cache paths compact for Python’s native libraries.</p>
+        <p>The build workflow tests both editions on the Linux and Windows runners. A version tag publishes the verified installers, portable executables, and checksums to Releases. Workflow dispatch also produces build artifacts. <a href="https://github.com/batchmuxer/BatchMuxer/actions/workflows/desktop.yml">Build workflow</a></p>
+      </section>
+      <section id="pages">
+        <h2>Preview and publish documentation</h2>
+        <p>Serve the static site from the checkout:</p>
+        <pre><code>python3 -m http.server 8787 --bind 127.0.0.1 --directory docs</code></pre>
+        <p>Open <code>http://127.0.0.1:8787</code> and check navigation and anchors. GitHub Pages uses the <strong>Documentation website</strong> workflow on the default branch. <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages">GitHub Pages setup</a></p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

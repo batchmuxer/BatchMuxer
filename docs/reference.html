@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Use the command line and application interfaces for the inspection, review, and execution workflow.">
+  <title>CLI, API, and Python | BatchMuxer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="logo.png" type="image/png">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="masthead">
+      <a class="brand" href="index.html"><img src="logo.png" alt="" width="30" height="30">BatchMuxer</a>
+      <nav aria-label="Project links">
+        <a href="https://github.com/batchmuxer/BatchMuxer/releases">Releases</a>
+        <a href="https://github.com/batchmuxer/BatchMuxer">Repository</a>
+      </nav>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="contents">
+      <nav aria-label="Documentation pages">
+        <a href="index.html">Overview</a>
+        <a href="installation.html">Installation</a>
+        <a href="workflow.html">Sources and matching</a>
+        <a href="tracks.html">Tracks and extraction</a>
+        <a href="metadata.html">Metadata and TVmaze</a>
+        <a href="output.html">Output and queue</a>
+        <a href="deployment.html">Web service and Docker</a>
+        <a href="reference.html" aria-current="page">CLI, API, and Python</a>
+        <a href="development.html">Development</a>
+      </nav>
+    </aside>
+    <main id="main">
+      <h1>CLI, API, and Python</h1>
+      <p class="intro">Use the command line and application interfaces for the inspection, review, and execution workflow.</p>
+      <section id="cli">
+        <h2>Command line</h2>
+        <p>Use a configured source checkout to run <code>uv run batchmuxer --help</code>. Each subcommand also accepts <code>--help</code>.</p>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Commands</th><th scope="col">Purpose</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>version</code>, <code>doctor</code></th><td>Check the engine version and media tool discovery.</td></tr>
+            <tr><th scope="row"><code>scan</code>, <code>probe</code>, <code>match</code></th><td>Inventory file paths, inspect streams, and create a matched movie or series report.</td></tr>
+            <tr><th scope="row"><code>acquire-local</code>, <code>acquire-archive</code>, <code>acquire-url</code></th><td>Inventory local inputs, stage archives, or download direct URLs.</td></tr>
+            <tr><th scope="row"><code>template-create</code>, <code>preview</code>, <code>plan</code></th><td>Derive semantic track selection, preview per-episode choices, and resolve exact output jobs.</td></tr>
+            <tr><th scope="row"><code>metadata-search</code>, <code>metadata-resolve</code></th><td>Request TVmaze metadata with <code>--allow-network</code>.</td></tr>
+            <tr><th scope="row"><code>review-settings</code>, <code>approve</code>, <code>execute</code></th><td>Resolve exported settings, approve the exact plan, and run approved jobs.</td></tr>
+            <tr><th scope="row"><code>queue-submit</code>, <code>worker</code>, <code>jobs</code>, <code>cancel-job</code></th><td>Manage approved work in a SQLite-backed queue.</td></tr>
+          </tbody>
+        </table></div>
+        <h3>Review an exported batch</h3>
+        <pre><code>uv run batchmuxer doctor
+      uv run batchmuxer review-settings batchmuxer-settings.json &gt; plan.json</code></pre>
+        <p>Inspect the plan’s exact inputs, tracks, processing operations, and destinations. After confirming it, record approval and execute:</p>
+        <pre><code>uv run batchmuxer approve plan.json --approved-by "Batch review" --confirm --out approval.json
+      uv run batchmuxer execute plan.json approval.json --artifacts ./artifacts</code></pre>
+        <p>For persistent work, submit the reviewed plan with <code>queue-submit</code> and run <code>worker</code> with the same <code>--database</code> path. Use one scheduler instance for that database and query it with <code>jobs</code>.</p>
+      </section>
+      <section id="api">
+        <h2>HTTP API</h2>
+        <p>The FastAPI service exposes interactive schemas at <code>/docs</code> and the OpenAPI document at <code>/openapi.json</code> on its own host and port. Send the configured access token as <code>Authorization: Bearer &lt;token&gt;</code> for application endpoints.</p>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Endpoints</th><th scope="col">Purpose</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>GET /health</code>, <code>/api/config</code>, <code>/api/tools</code></th><td>Check service readiness, configured roots, and available tools.</td></tr>
+            <tr><th scope="row"><code>GET /api/files</code></th><td>Browse a permitted server directory.</td></tr>
+            <tr><th scope="row"><code>/api/acquisition-jobs</code></th><td>Submit, observe, and cancel background acquisitions.</td></tr>
+            <tr><th scope="row"><code>/api/drafts</code>, <code>/api/workspace/import</code>, <code>/api/workspace/selection</code></th><td>Manage revisioned settings, inspect imported settings, and preview track choices.</td></tr>
+            <tr><th scope="row"><code>/api/metadata/search</code>, <code>/api/metadata/resolve</code>, <code>/api/metadata/apply-tvmaze</code></th><td>Find, resolve, and apply selected TVmaze fields.</td></tr>
+            <tr><th scope="row"><code>/api/workspace/output-preview</code>, <code>/api/plans</code></th><td>Preview names and create or retrieve immutable plans.</td></tr>
+            <tr><th scope="row"><code>/api/plans/{id}/approve</code>, <code>/api/plans/{id}/enqueue</code></th><td>Record approval of the exact digest, then enqueue the approved jobs.</td></tr>
+            <tr><th scope="row"><code>/api/jobs</code>, <code>/api/queue/events</code></th><td>Read, cancel, or view logs for jobs, and stream queue changes using server-sent events.</td></tr>
+          </tbody>
+        </table></div>
+        <p>HTTP <code>401</code> signals missing or invalid authentication. A conflict such as a stale draft revision or a reserved destination can return <code>409</code>. Inspect the response detail and use the active service’s OpenAPI schema for exact request models.</p>
+      </section>
+      <section id="python">
+        <h2>Python library</h2>
+        <p>Install workspace dependencies with <code>uv sync --all-packages --locked</code>. Import engine modules from <code>mux_core</code>. To inspect a directory without producing an output:</p>
+        <pre><code>from pathlib import Path
+      from mux_core.inspection import inspect_session
+      from mux_core.models import SessionKind
+
+      report = inspect_session(
+          [Path("./media").resolve()],
+          name="Series batch",
+          kind=SessionKind.SERIES,
+      )
+      print(report.model_dump_json(indent=2))</code></pre>
+        <p>Use <code>mux_core.selection</code> to derive and preview track rules, <code>mux_core.output</code> to materialize a reviewable plan, and <code>mux_core.execution</code> to approve and execute jobs. <code>mux_core.storage.Store</code> and <code>mux_core.scheduler.Scheduler</code> provide persistent execution with SQLite.</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
