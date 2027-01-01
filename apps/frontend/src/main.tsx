@@ -2,7 +2,7 @@ import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FormEvent, ReactNode } from 'react';
 import { Api, exportJson } from './api';
-import { basename, episodeLabel, trackKey } from './types';
+import { baseChoice, basename, episodeLabel, isArchivePath, trackKey } from './types';
 import type { AcquisitionJob, AttachmentSetting, Choice, Config, EpisodeOverride, Group, Inspection, Issue, Job, Kind, Metadata, OutputNaming, SeasonPolicy, SourceGroup, StoredPlan, Stream, Tool, TrackOptionCatalog, WorkspaceDocument, WorkspaceRevision, WorkspaceSelection, WorkspaceSettings } from './types';
 import { AcquisitionJobs } from './AcquisitionJobs';
 import { AttachmentsWorkspace } from './AttachmentsWorkspace';
@@ -47,7 +47,17 @@ function linePaths(text: string, trim = true) {
   const lines = text.split('\n');
   return (trim ? lines.map(line => line.trim()) : lines).filter(Boolean);
 }
-function baseChoice(path:string, stream:Stream):Choice {return {source_path:path,stream_index:stream.index,kind:stream.kind,action:'copy',audio_codec:null,language:null,title:null,default:null,forced:null};}
+function filenameFromUrl(value: string) {
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    const segment = url.pathname.split('/').at(-1) ?? '';
+    const name = decodeURIComponent(segment);
+    return name && !/[\\/:*?"<>|]/.test(name) ? name : '';
+  } catch {
+    return '';
+  }
+}
 
 type LocationTarget = 'sources' | NativePicker;
 
@@ -70,6 +80,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
   const [stagedSources, setStagedSources] = useState<SourceGroup[]>([]);
   const [naming, setNaming] = useState<OutputNaming | null>(null);
   const [groupIndex,setGroupIndex]=useState(0), [choices,setChoices]=useState<Record<string,Choice>>({});
+  const [draftTracks, setDraftTracks] = useState<Record<string, Choice>>({});
   const [overrides, setOverrides] = useState<EpisodeOverride[]>([]);
   const [seasonPolicies, setSeasonPolicies] = useState<SeasonPolicy[]>([]);
   const [outputDir,setOutputDir]=useState(''), [pattern,setPattern]=useState(''), [metaTitle,setMetaTitle]=useState(''), [year,setYear]=useState(''), [metadata,setMetadata]=useState<Metadata|null>(null), [attachments,setAttachments]=useState('');
@@ -93,8 +104,12 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
   const externalAttachments = Array.isArray(attachmentInput.value) ? attachmentInput.value as AttachmentSetting[] : [];
   const selectedChoices = useMemo(() => Object.values(choices), [choices]);
   const inputPaths = linePaths(paths, !desktop);
-  const defaultName = basename((inputPaths[0] ?? stagedSources[0]?.paths[0] ?? '').replace(/[\\/]+$/, ''))
-    .replace(/\.(mkv|mka|mks|mp4|avi|mov|webm|srt|ass|aac|flac|mp3)$/i, '');
+  const mediaPaths = inputPaths.filter(path => !isArchivePath(path));
+  const inferredDownload = filenameFromUrl(acqSource);
+  const downloadName = filename.trim() || inferredDownload;
+  const invalidExtraction = acqMode === 'url' && extractDownload && !!downloadName && !isArchivePath(downloadName);
+  const defaultName = basename((mediaPaths[0] ?? stagedSources[0]?.label ?? '').replace(/[\\/]+$/, ''))
+    .replace(/(?:\.tar\.(?:gz|bz2|xz)|\.(?:mkv|mka|mks|mp4|avi|mov|webm|srt|ass|aac|flac|mp3|zip|7z|rar|tar|gz|bz2|xz|tgz|tbz2?|txz))$/i, '');
   const batchName = name.trim() || defaultName || 'Untitled batch';
   const referenceInput = inspection && !sourcesChanged && group && selectedChoices.some(choice => choice.kind !== 'attachment')
     ? { inspection_id: inspection.session.id, reference: group.episode, choices: selectedChoices } : null;
@@ -156,11 +171,40 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     setOverrides([]);
     clearPlan();
   }
-  function initGroup(report:Inspection,index:number) {
+  function initGroup(report: Inspection, index: number, preserveMovieChoices = false) {
     setGroupIndex(index);
-    const g=report.matches.groups[index];const init:Record<string,Choice>={};
-    if(g?.primary_path) for(const a of g.assets) if(a.source.path===g.primary_path) for(const s of a.streams)
-      if(!s.disposition.attached_pic&&(s.kind==='video'||s.kind==='audio'))init[trackKey(a.source.path,s.index)]=baseChoice(a.source.path,s);
+    const g = report.matches.groups[index];
+    const init: Record<string, Choice> = {};
+    if (!g) {
+      setChoices(init);
+      return;
+    }
+    const movie = report.session.kind === 'movie';
+    const audioOrSubtitles = !g.assets.some(asset => asset.streams.some(stream => stream.kind === 'video' && !stream.disposition.attached_pic));
+    for (const asset of g.assets) {
+      const primary = asset.source.path === g.primary_path;
+      const companion = movie && !asset.streams.some(track => track.kind === 'video' && !track.disposition.attached_pic);
+      for (const stream of asset.streams) {
+        if (stream.disposition.attached_pic) continue;
+        const include = (primary && (stream.kind === 'video' || stream.kind === 'audio'))
+          || (movie && (audioOrSubtitles || primary || (g.primary_path && companion))
+            && (stream.kind === 'audio' || stream.kind === 'subtitle'));
+        if (include) init[trackKey(asset.source.path, stream.index)] = baseChoice(asset.source.path, stream);
+      }
+    }
+    if (preserveMovieChoices && movie && inspection?.session.kind === 'movie') {
+      const oldSources = new Map(inspection.session.sources.map(source => [source.path, source]));
+      const unchanged = new Set(g.assets.flatMap(({ source }) => {
+        const previous = oldSources.get(source.path);
+        return previous && previous.size === source.size && previous.mtime_ns === source.mtime_ns ? [source.path] : [];
+      }));
+      const retained = Object.entries(choices).filter(([, choice]) => unchanged.has(choice.source_path));
+      const added = Object.entries(init).filter(([, choice]) => !unchanged.has(choice.source_path));
+      setChoices(Object.fromEntries([...retained, ...added]));
+      setDraftTracks(previous => Object.fromEntries(Object.entries(previous).filter(([, choice]) => unchanged.has(choice.source_path))));
+      return;
+    }
+    setDraftTracks({});
     setChoices(init);
   }
   function clearPlan() {
@@ -237,6 +281,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     setSourcesChanged(false);
     resetSelection();
     setChoices({});
+    setDraftTracks({});
     setGroupIndex(0);
     setSeasonPolicies([]);
     setPaths('');
@@ -280,7 +325,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     if (attachmentInput.error && naming?.mode !== 'standalone') throw new Error(attachmentInput.error);
     const savedAttachments = attachmentInput.error ? revision?.settings.attachments ?? [] : attachmentInput.value;
     const local = revision?.settings.sources.find(source => source.origin === 'local');
-    const sources = inputPaths.length ? [{ ...local, label: sourceLabel, paths: inputPaths,
+    const sources = mediaPaths.length ? [{ ...local, label: sourceLabel, paths: mediaPaths,
       recursive, origin: 'local' as const, excluded: local?.excluded ?? [] }, ...stagedSources] : stagedSources;
     return {
       name: batchName, kind, sources,
@@ -340,6 +385,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
       const referenceIndex = report?.matches.groups.findIndex(item => episodeLabel(item.episode) === episodeLabel(settings.reference)) ?? -1;
       setGroupIndex(Math.max(0, referenceIndex));
       setChoices(Object.fromEntries(settings.choices.map(choice => [trackKey(choice.source_path, choice.stream_index), choice])));
+      setDraftTracks({});
       setName(settings.name);
       setKind(settings.kind);
       setPaths(local?.paths.join('\n') ?? '');
@@ -368,7 +414,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     setConfig(cfg);
     setApi(client);
     setToken('');
-    const root = cfg.roots[0] ?? '';
+    const root = cfg.roots.length === 1 ? cfg.roots[0] : '';
     setWorkspace(root);
     if (!desktop) {
       setOutputDir(root ? root.replace(/[\\/]$/, '') + (root.includes('\\') ? '\\' : '/') + 'outputs' : '');
@@ -404,7 +450,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
       setInspection(report);
       setSourcesChanged(false);
       resetSelection();
-      initGroup(report, 0);
+      initGroup(report, 0, true);
       const seasons = new Set(report.matches.groups.map(item => item.episode?.season));
       setSeasonPolicies((inspected.settings.season_policies ?? []).filter(policy => seasons.has(policy.season)));
       const needsReview = report.matches.issues.length || report.warnings.length;
@@ -416,9 +462,12 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     event.preventDefault();
     if (!api) return;
     await action('Queueing acquisition', async () => {
+      if (!workspace.trim()) throw new Error('Choose a writable staging directory.');
+      if (acqMode === 'url' && !downloadName) throw new Error('Enter a destination filename for this URL.');
+      if (invalidExtraction) throw new Error('Use an archive extension for the destination filename or turn off extraction.');
       const job = await api.request<AcquisitionJob>(`/api/acquisition-jobs/${acqMode}`, acqMode === 'archive'
-        ? { path: acqSource, workspace }
-        : { url: acqSource, filename, workspace, allow_network: networkConsent, extract: extractDownload });
+        ? { path: acqSource, workspace: workspace.trim() }
+        : { url: acqSource.trim(), filename: downloadName, workspace: workspace.trim(), allow_network: networkConsent, extract: extractDownload });
       setAcquisitionJobs(previous => [job, ...previous.filter(item => item.id !== job.id)]);
       setNotice('Acquisition added to the queue.');
     });
@@ -438,6 +487,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     setAcqMode('archive');
     setAcqSource(path);
     setView('sources');
+    window.requestAnimationFrame(() => document.getElementById('archive-input')?.focus());
   }
 
   async function cancelAcquisition(job: AcquisitionJob) {
@@ -448,10 +498,22 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     });
   }
   function updateChoices(keys: string[], patch: Partial<Choice>) {
-    setChoices(previous => Object.fromEntries(Object.entries(previous).map(([key, choice]) => [
-      key, keys.includes(key) ? { ...choice, ...patch } : choice,
-    ])));
-    clearPlan();
+    if (keys.some(key => choices[key])) {
+      setChoices(previous => Object.fromEntries(Object.entries(previous).map(([key, choice]) => [
+        key, keys.includes(key) ? { ...choice, ...patch } : choice,
+      ])));
+      clearPlan();
+    }
+    const unchecked = new Set(keys.filter(key => !choices[key]));
+    if (unchecked.size) {
+      const tracks = group?.assets.flatMap(asset => asset.streams.flatMap(stream => {
+        const key = trackKey(asset.source.path, stream.index);
+        return unchecked.has(key) ? [[key, baseChoice(asset.source.path, stream)] as const] : [];
+      })) ?? [];
+      setDraftTracks(previous => ({
+        ...previous, ...Object.fromEntries(tracks.map(([key, choice]) => [key, { ...(previous[key] ?? choice), ...patch }])),
+      }));
+    }
   }
 
   function reorderChoice(from: string, to: string) {
@@ -471,7 +533,17 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     setSelection(null);
     clearPlan();
   }
-  function toggleChoice(path:string,s:Stream) {const key=trackKey(path,s.index);setChoices(prev=>{const next={...prev};if(next[key])delete next[key];else next[key]=baseChoice(path,s);return next;});resetSelection();}
+  function toggleChoice(path: string, stream: Stream) {
+    const key = trackKey(path, stream.index);
+    if (choices[key]) setDraftTracks(previous => ({ ...previous, [key]: choices[key] }));
+    setChoices(previous => {
+      const next = { ...previous };
+      if (next[key]) delete next[key];
+      else next[key] = draftTracks[key] ?? baseChoice(path, stream);
+      return next;
+    });
+    resetSelection();
+  }
   async function buildPlan(event: FormEvent) {
     event.preventDefault();
     if (!api || !preview?.ready) return;
@@ -538,7 +610,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
       const url = await desktop.openWeb();
       setNotice(`WebUI opened at ${url}. Sign in using the access-token file in the BatchMuxer state directory.`);
     }) : undefined}
-    busy={!!busy} batchName={inputPaths.length || name.trim() || stagedSources.length ? batchName : undefined} destination={outputDir}
+    busy={!!busy} batchName={inputPaths.length || name.trim() || stagedSources.length ? batchName : undefined} batchKind={kind} destination={outputDir}
     onDestination={setDestination} onReview={() => navigate(plan ? 'review' : 'output')}
     onBrowse={() => { navigate('sources'); chooseLocation('sources'); }}
     onAddFolder={() => { navigate('sources'); chooseLocation('folder'); }} onBrowseDestination={() => chooseLocation('destination')}
@@ -556,7 +628,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
           if (file) void importSettings(file);
         }} />
       {view === 'sources' && <><div className="columns source-workspace">
-        <Panel title={desktop ? 'Batch inputs' : 'Server files and directories'}>
+        <Panel title="Source files" description={desktop ? 'Add media using the system picker.' : 'Browse authorized server directories or enter media paths.'}>
           <form className="form" onSubmit={match}>
             <div className="columns source-fields">
               <Field label="Batch title"><input value={name} placeholder={defaultName || 'Use source name'}
@@ -565,26 +637,36 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
             </div>
             <div className="segments" role="group" aria-label="Batch mode">
               {(['movie', 'series'] as Kind[]).map(mode => <button key={mode} type="button" aria-pressed={kind === mode}
-                onClick={() => { if (mode !== kind) { setKind(mode); changeSources(); } }}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}
+                onClick={() => {
+                  if (mode === kind) return;
+                  setKind(mode);
+                  setMatchOptions('');
+                  setSeasonPolicies([]);
+                  setMetadata(previous => previous ? { ...previous, episodes: [], reference_title_format: null } : null);
+                  changeSources();
+                }}>{mode === 'movie' ? 'Movie' : 'Series'}</button>)}
             </div>
-            {desktop ? <div className="table-wrap native-inputs"><table aria-label="Selected media">
-              <thead><tr><th>Input</th><th>Location</th><th>Action</th></tr></thead>
+            {(desktop || inputPaths.length > 0) && <div className="table-wrap native-inputs"><table aria-label="Selected media">
+              <thead><tr><th>Input</th><th>Location</th><th>Actions</th></tr></thead>
               <tbody>{inputPaths.map(path => <tr key={path}>
-                <td>{basename(path.replace(/[\\/]+$/, '')) || path}</td><td title={path}>{path}</td>
-                <td><button type="button" aria-label={`Remove ${path}`} onClick={() => {
+                <td className="input-name">{basename(path.replace(/[\\/]+$/, '')) || path}</td><td title={path}>{path}</td>
+                <td><div className="row-actions">
+                  {isArchivePath(path) && <button type="button" onClick={() => extractArchive(path)}>Stage</button>}
+                  <button type="button" aria-label={`Remove ${path}`} onClick={() => {
                   setPaths(inputPaths.filter(input => input !== path).join('\n'));
                   changeSources();
-                }}>Remove</button></td>
+                }}>Remove</button></div></td>
               </tr>)}</tbody>
-            </table>{!inputPaths.length && <p className="empty">Choose files or a folder to start the batch.</p>}</div> :
-            <Field label="Media paths" hint="Enter one server-side file or directory path per line.">
-              <textarea rows={4} value={paths} onChange={event => { setPaths(event.target.value); changeSources(); }} />
+            </table>{!inputPaths.length && <p className="empty">Choose files or a folder to start the batch.</p>}</div>}
+            {!desktop && <Field label="Media paths" hint="Enter one server-side file or directory path per line.">
+              <textarea rows={2} value={paths} onChange={event => { setPaths(event.target.value); changeSources(); }} />
             </Field>}
+            {inputPaths.length > mediaPaths.length && <p className="muted">Stage the archives before adding their extracted media to the batch.</p>}
             <label className="check-row"><input type="checkbox" checked={recursive} onChange={event => { setRecursive(event.target.checked); changeSources(); }} /> Scan subdirectories</label>
             <div className="row-actions">
               <button type="button" disabled={!!busy} onClick={() => chooseLocation('sources')}>{desktop ? 'Add files…' : 'Browse server files or directories'}</button>
               {desktop && <button type="button" disabled={!!busy} onClick={() => chooseLocation('folder')}>Add folder…</button>}
-              <button className="primary" disabled={!!busy || (!inputPaths.length && !stagedSources.length)}>Inspect &amp; match</button>
+              <button className="primary" disabled={!!busy || (!mediaPaths.length && !stagedSources.length)}><Icon name="tracks" size={15} /> Inspect &amp; match</button>
             </div>
           </form>
           {stagedSources.length > 0 && <div className="table-wrap">
@@ -600,7 +682,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
             </table>
           </div>}
         </Panel>
-        <Panel title="Archives and URLs">
+        <Panel title="Archives and URLs" description="Download or extract into a separate staging directory.">
           <form className="form" onSubmit={acquire} onDragOver={event => {
             if (event.dataTransfer.types.includes('text/uri-list')) event.preventDefault();
           }} onDrop={event => {
@@ -615,18 +697,20 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
               <button type="button" aria-pressed={acqMode === 'url'} onClick={() => { setAcqMode('url'); setAcqSource(''); }}>Direct URL</button>
             </div>
             <Field label={acqMode === 'archive' ? 'Archive path' : 'Direct media or archive URL'}>
-              <input value={acqSource} onChange={event => setAcqSource(event.target.value)} required />
+              <input id="archive-input" value={acqSource} onChange={event => setAcqSource(event.target.value)} required />
             </Field>
             {acqMode === 'archive' && <button type="button" disabled={!!busy} onClick={() => chooseLocation('archive')}>{desktop ? 'Open archive…' : 'Browse server archives'}</button>}
             {acqMode === 'url' && <>
-              <Field label="Destination filename"><input value={filename} onChange={event => setFilename(event.target.value)} required /></Field>
+              <Field label="Destination filename"><input value={filename} onChange={event => setFilename(event.target.value)}
+                placeholder={inferredDownload || 'Enter a filename with an extension'} required={!inferredDownload} /></Field>
               <label className="check-row"><input type="checkbox" checked={networkConsent} onChange={event => setNetworkConsent(event.target.checked)} /> Authorize download</label>
               <label className="check-row"><input type="checkbox" checked={extractDownload} onChange={event => setExtractDownload(event.target.checked)} /> Extract after download</label>
               {!config.allow_network && <p className="muted">Network acquisition is disabled in the service configuration.</p>}
+              {invalidExtraction && <p className="error" role="alert">Enter an archive filename or turn off extraction.</p>}
             </>}
             <Field label="Staging directory"><input value={workspace} onChange={event => setWorkspace(event.target.value)} required /></Field>
-            <div className="row-actions"><button type="button" disabled={!!busy} onClick={() => chooseLocation('staging')}>{desktop ? 'Choose staging folder…' : 'Browse server staging folders'}</button><button disabled={!!busy || (acqMode === 'url' && (!config.allow_network || !networkConsent))}>
-              {acqMode === 'archive' ? 'Extract archive' : 'Download'}
+            <div className="row-actions"><button type="button" disabled={!!busy} onClick={() => chooseLocation('staging')}>{desktop ? 'Choose staging folder…' : 'Browse server staging folders'}</button><button className="primary" disabled={!!busy || invalidExtraction || (acqMode === 'url' && (!config.allow_network || !networkConsent))}>
+              <Icon name="download" size={15} /> {acqMode === 'archive' ? 'Extract archive' : extractDownload ? 'Download and extract' : 'Download'}
             </button></div>
           </form>
         </Panel>
@@ -664,14 +748,14 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
       </Panel> : <>
         <Issues issues={issues}/>
         {seasonControls}
-        <TrackWorkspace key={inspection.session.id} inspection={inspection} reference={groupIndex} choices={choices} preview={preview ?? null}
+        <TrackWorkspace key={inspection.session.id} inspection={inspection} reference={groupIndex} choices={choices} draftTracks={draftTracks} preview={preview ?? null}
           attachments={<AttachmentsWorkspace attachments={externalAttachments} onChange={updateAttachments} onBrowse={() => chooseLocation('attachments')} />}
           catalog={catalog} onAddSources={() => { navigate('sources'); chooseLocation('sources'); }}
           onReference={index => { initGroup(inspection, index); resetSelection(); }} onToggle={toggleChoice}
           onEdit={updateChoices} onReorder={reorderChoice} onUseOnly={tracks => {
             setChoices(previous => Object.fromEntries(tracks.map(({ path, track }) => {
               const key = trackKey(path, track.index);
-              return [key, previous[key] ?? baseChoice(path, track)];
+              return [key, previous[key] ?? draftTracks[key] ?? baseChoice(path, track)];
             })));
             resetSelection();
           }} />

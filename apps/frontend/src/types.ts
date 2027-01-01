@@ -1,4 +1,7 @@
 export type Kind = 'movie' | 'series';
+export function isArchivePath(path: string) {
+  return /\.(?:zip|7z|rar|tar|gz|bz2|xz|tgz|tbz2?|txz)$/i.test(path);
+}
 export type StreamKind = 'video' | 'audio' | 'subtitle' | 'attachment' | 'data' | 'unknown';
 export type Episode = {season: number; episode: number};
 export type Snapshot = {path: string; size: number; mtime_ns: number};
@@ -26,6 +29,10 @@ export const trackFlagLabels = {
 };
 export type TrackFlag = keyof typeof trackFlagLabels;
 export type Choice = {source_path: string; stream_index: number; kind: StreamKind; action: 'copy'|'encode'; audio_codec: string|null; language: string|null; title: string|null; title_format?: string|null; default: boolean|null; forced: boolean|null; audio_settings?: AudioSettings|null; commentary?: boolean|null; hearing_impaired?: boolean|null; visual_impaired?: boolean|null; original?: boolean|null; enabled?: boolean|null; delay_ms?: number|null; mux_options?: Record<string, string>};
+export function baseChoice(path: string, stream: Stream): Choice {
+  return { source_path: path, stream_index: stream.index, kind: stream.kind, action: 'copy',
+    audio_codec: null, language: null, title: null, default: null, forced: null };
+}
 export type TrackOptionCatalog = Record<string, { label: string; group: string; kinds: StreamKind[];
   choices: string[]; editor: 'text' | 'xml' | 'timestamps'; codecs: string[] }>;
 export type AttachmentSetting = { path: string; name: string; mime_type: string; description?: string | null };

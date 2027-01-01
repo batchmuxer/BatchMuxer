@@ -1,4 +1,4 @@
-import { sizeLabel } from './types';
+import { isArchivePath, sizeLabel } from './types';
 import type { AcquisitionJob } from './types';
 
 export function AcquisitionJobs({ jobs, onUse, onExtract, onCancel }: {
@@ -9,20 +9,31 @@ export function AcquisitionJobs({ jobs, onUse, onExtract, onCancel }: {
 }) {
   return <section aria-labelledby="acquisition-jobs-title" className="panel">
     <div className="panel-head"><h2 id="acquisition-jobs-title">Acquisition tasks</h2></div>
-    <div className="table-wrap"><table>
-      <thead><tr><th>Source</th><th>Stage</th><th>Progress</th><th>Result</th><th>Actions</th></tr></thead>
+    <div className="table-wrap"><table className="acquisition-table">
+      <thead><tr><th>Source</th><th>Status</th><th>Progress</th><th>Result</th><th>Actions</th></tr></thead>
       <tbody>{jobs.map(job => {
         const file = job.download?.files[0] ?? (job.result?.files.length === 1 ? job.result.files[0] : null);
-        const archive = file && /\.(zip|7z|rar|tar|gz|bz2|xz)$/i.test(file.path) ? file.path : null;
+        const archive = file && isArchivePath(file.path) ? file.path : null;
         const running = job.state === 'running' || job.state === 'queued';
+        const extracted = !!job.result && job.result.files.some(entry => !isArchivePath(entry.path));
+        const complete = job.state === 'succeeded';
+        const total = job.total_bytes;
         return <tr key={job.id}>
           <td>{job.label}</td>
-          <td>{job.stage}</td>
-          <td>{sizeLabel(job.completed_bytes)}{job.total_bytes !== null && ` / ${sizeLabel(job.total_bytes)}`}</td>
-          <td>{job.error || (job.result ? `${job.result.files.length} staged via ${job.result.method}` : '—')}</td>
+          <td><span className="task-state" data-state={job.state}>{job.stage}</span></td>
+          <td><div className="acquisition-meter" data-state={job.state}>
+            {(running || complete || job.completed_bytes > 0) && <progress
+              aria-label={`Progress for ${job.label}`}
+              max={total || 1} value={total ? Math.min(job.completed_bytes, total) : complete ? 1 : undefined} />}
+            <small>{sizeLabel(job.completed_bytes)}{total !== null && ` / ${sizeLabel(total)}`}</small>
+          </div></td>
+          <td>{job.error ? <span className="task-error">{job.error}</span>
+            : job.result ? `${job.result.files.length} staged via ${job.result.method}` : '—'}</td>
           <td><div className="row-actions">
-            {job.result && <button type="button" onClick={() => onUse(job)}>Add staged sources</button>}
-            {archive && !job.download && <button type="button" onClick={() => onExtract(archive)}>Use downloaded archive</button>}
+            {extracted && <button type="button" onClick={() => onUse(job)}>Add staged sources</button>}
+            {archive && !running && !extracted && <button type="button" onClick={() => onExtract(archive)}>
+              {job.download ? 'Retry extraction' : 'Extract staged archive'}
+            </button>}
             {running && <button type="button" disabled={job.cancel_requested} onClick={() => onCancel(job)}>
               {job.cancel_requested ? 'Cancelling…' : 'Cancel acquisition'}
             </button>}

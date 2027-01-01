@@ -15,7 +15,7 @@ BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It as
 
 - **Sources and acquisition**
   - Add files, scan folders recursively, and inspect tracks and codecs with FFprobe.
-  - Stage local archives and direct URLs using Aria2 downloads and 7-Zip extraction.
+  - Stage local archives and direct URLs using Aria2 downloads and 7-Zip extraction. Follow both operations through live progress bars and keep completed downloads if extraction needs a retry.
 
 - **Tracks, audio, and attachments**
   - Select tracks from any matched source, drag them into output order, and edit names, languages, flags, timing, and advanced Matroska options.

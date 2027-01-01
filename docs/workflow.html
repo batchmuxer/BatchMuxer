@@ -48,17 +48,18 @@
       <section id="acquisition">
         <h2>Stage archives and direct URLs</h2>
         <ol>
-          <li>In <strong>Archives and URLs</strong>, select <strong>Archive</strong> and choose a local archive, or select <strong>Direct URL</strong> and supply the download URL and destination filename.</li>
-          <li>Choose a staging directory. For a download, enable network access on the service and select <strong>Authorize download</strong>. Select <strong>Extract after download</strong> for an archive URL.</li>
-          <li>Submit the acquisition and check progress under <strong>Queue</strong>. When the job succeeds, use <strong>Add staged sources</strong> to include the acquired paths.</li>
+          <li>In <strong>Archives and URLs</strong>, choose a local archive or enter a direct URL. A direct URL suggests a destination filename from its path. <strong>Stage</strong> next to an archive in the source list opens the archive form.</li>
+          <li>Choose an existing writable staging directory. Enable network acquisition and select <strong>Authorize download</strong> for a URL. For an archive URL, choose <strong>Extract after download</strong>.</li>
+          <li>Watch the live progress bar in <strong>Acquisition tasks</strong> or <strong>Queue</strong>. Use <strong>Add staged sources</strong> to bring extracted media into the batch. If extraction fails after a successful download, select <strong>Retry extraction</strong> to reuse the downloaded file.</li>
         </ol>
-        <p>Aria2 handles downloads, and 7-Zip handles extraction. Acquisition jobs record progress separately from muxing jobs. The service checks the workspace and archive limits before staged media enters the batch. <a href="deployment.html#configuration">Network and path settings</a></p>
+        <p>Aria2 handles downloads, and 7-Zip handles extraction. Compressed TAR packages are staged as their contained files. Acquisition jobs show byte totals when the tool can report them, along with errors for the failed stage. <a href="deployment.html#configuration">Network and path settings</a></p>
       </section>
       <section id="matching">
         <h2>Match episodes and resolve alternatives</h2>
         <p>Series matching looks for explicit <code>S01E02</code> or <code>1x02</code> markers. Files with missing, conflicting, or multi-episode markers may need manual assignment. Movie mode groups related sources into one output.</p>
         <p>In <strong>Matching → Advanced match options</strong>, the JSON document accepts <code>assignments</code> for a <code>source_path</code> and <code>episode</code>, <code>primaries</code> for an optional primary source per group, and <code>expected_episodes</code> for missing-episode checks. Use absolute source paths and episode objects with integer <code>season</code> and <code>episode</code> values.</p>
         <p>Multiple video sources can remain available within the same group. Choose the streams to include in <strong>Tracks</strong>. Review outliers and missing companions before moving to output.</p>
+        <p>For a movie with one video source, BatchMuxer starts with that source’s video, audio, and subtitle tracks and any separate audio or subtitle companions. It also accepts <code>.mka</code> and <code>.mks</code> companions. Review the initial track list before selecting the destination.</p>
       </section>
       <section id="inheritance">
         <h2>Apply reference track settings</h2>

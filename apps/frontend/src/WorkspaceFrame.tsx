@@ -61,7 +61,7 @@ function WorkspaceIcon({ view }: { view: View }) {
     strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={tabIcons[view]} /></svg>;
 }
 
-export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, onOpenWeb, busy, batchName, destination,
+export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, onOpenWeb, busy, batchName, batchKind, destination,
   onDestination, onReview, onBrowseDestination, readiness, warnings, episodeCount, sourceCount, activeJobs, children }: {
     desktop: boolean;
     version?: string;
@@ -77,6 +77,7 @@ export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, 
     onOpenWeb?: () => void;
     busy: boolean;
     batchName?: string;
+    batchKind: 'movie' | 'series';
     destination: string;
     onDestination: (path: string) => void;
     onReview: () => void;
@@ -196,13 +197,17 @@ export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, 
     </header>
     <div className="workspace-body" ref={workspace}>
       <main className="workspace-main">
-        <h1 className="workspace-title">{workspaces.find(([key]) => key === view)?.[1]}</h1>
+        <div className="workspace-heading">
+          <span className="workspace-heading-icon"><WorkspaceIcon view={view} /></span>
+          <h1 className="workspace-title">{workspaces.find(([key]) => key === view)?.[1]}</h1>
+          {batchName && <span className="batch-identity"><small>{batchKind === 'movie' ? 'Movie' : 'Series'}</small>
+            <span title={batchName}>{batchName}</span></span>}
+        </div>
         {children}
       </main>
     </div>
     <footer className="workspace-footer">
       <div className="batch-toolbar">
-        {batchName && <strong title={batchName}>{batchName}</strong>}
         <label htmlFor="workspace-destination">Destination</label>
         <input id="workspace-destination" value={destination} onChange={event => onDestination(event.target.value)} />
         <button type="button" onClick={onBrowseDestination}>Choose directory</button>

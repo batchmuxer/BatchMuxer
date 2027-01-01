@@ -12,7 +12,7 @@ test('drags selected tracks in their source table and keeps attachments and name
   const track = (index: number, kind: Stream['kind']): Stream => ({ index, kind, codec: null, language: null,
     title: null, channels: null, width: null, height: null, disposition: { default: false, forced: false, attached_pic: false } });
   const source = {path, size: 100, mtime_ns: 0};
-  const streams = [track(0, 'video'), track(1, 'audio'), track(2, 'attachment')];
+  const streams = [track(0, 'video'), track(1, 'audio'), track(2, 'attachment'), track(3, 'subtitle')];
   const inspection: Inspection = { session: {id: 'test', name: 'Feature', kind: 'movie', sources: [source]}, warnings: [],
     matches: { issues: [], groups: [{ episode: null, primary_path: path, assets: [{ source, streams, container: 'matroska', duration_seconds: 1 }] }] } };
   const choices: Record<string, Choice> = Object.fromEntries(streams.slice(0, 2).map(stream => [trackKey(path, stream.index), {
@@ -25,14 +25,19 @@ test('drags selected tracks in their source table and keeps attachments and name
     onUseOnly={vi.fn()} attachments={<AttachmentsWorkspace attachments={[]} onChange={vi.fn()} onBrowse={vi.fn()} />} />);
   const table = within(screen.getByRole('table', { name: 'Tracks and attachments' }));
   const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
-  fireEvent.dragStart(table.getByLabelText('Drag Feature.mkv #1'), { dataTransfer });
+  const audioRow = table.getByRole('button', { name: '#1' }).closest('tr')!;
+  fireEvent.dragStart(audioRow, { dataTransfer });
   const destination = table.getByRole('button', { name: '#0' }).closest('tr')!;
   fireEvent.dragOver(destination, { dataTransfer });
   fireEvent.drop(destination, { dataTransfer });
   expect(onReorder).toHaveBeenCalledWith(trackKey(path, 1), trackKey(path, 0));
   expect(table.getByLabelText('Include Feature.mkv #2')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Add attachments' })).toBeTruthy();
-  fireEvent.click(table.getByRole('button', { name: '#1' }));
+  fireEvent.click(within(audioRow).getByText('audio', { exact: true }));
   fireEvent.change(screen.getByLabelText('Track name format'), { target: { value: '{track_codec}' } });
   expect(onEdit).toHaveBeenLastCalledWith([trackKey(path, 1)], { title_format: '{track_codec}' });
+  fireEvent.click(table.getByText('subtitle', { exact: true }));
+  expect(table.getByLabelText('Include Feature.mkv #3')).toHaveProperty('checked', false);
+  fireEvent.change(screen.getByLabelText('Track name', { exact: true }), { target: { value: 'Companion' } });
+  expect(onEdit).toHaveBeenLastCalledWith([trackKey(path, 3)], { title: 'Companion', title_format: null });
 });
