@@ -6,6 +6,7 @@ import errno
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from mux_server.app import create_app
 from mux_server.config import RootGuard, Settings, desktop_settings, private_token
-from mux_server.launcher import serve
+from mux_server.launcher import serve, start_daemon
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
@@ -85,7 +86,7 @@ def open_browser(url: str) -> None:
 def main() -> None:
     bundle = Path(__file__).resolve().parent
     release = (bundle / "VERSION").read_text(encoding="utf-8").strip()
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"BatchMuxer {release}")
     parser.add_argument("--media-dir", type=Path, action="append", help="Authorize a media directory. Repeat for multiple roots.")
     parser.add_argument("--state-dir", type=Path, help="Store state outside the portable folder.")
@@ -93,6 +94,8 @@ def main() -> None:
     parser.add_argument("--no-open", action="store_true", help="Print the URL without opening a browser.")
     parser.add_argument("--quiet", action="store_true", help="Suppress the startup URL and access token.")
     parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--parent-stdin", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--daemon", action="store_true", help="Start the WebUI service in the background.")
     arguments = parser.parse_args()
     if arguments.port is not None and not 1 <= arguments.port <= 65535:
         parser.error("port must be between 1 and 65535")
@@ -106,6 +109,22 @@ def main() -> None:
     preview = Settings(roots=tuple(roots), data_dir=data, workers=configured.workers,
                        allow_network=configured.allow_network, allow_tvmaze=configured.allow_tvmaze, frontend=bundle / "web")
     RootGuard(preview)
+    if arguments.daemon:
+        interpreter = [sys.executable, "-I"] if os.name == "nt" else [str(bundle / "bin/python")]
+        command = [*interpreter, str(Path(__file__).resolve()), "--quiet", "--no-open"]
+        for root in roots:
+            command.extend(["--media-dir", str(root)])
+        command.extend(["--state-dir", str(data)])
+        if arguments.port is not None:
+            command.extend(["--port", str(arguments.port)])
+        try:
+            pid, port = start_daemon(command, data)
+        except (OSError, RuntimeError) as error:
+            parser.exit(1, f"{error}\n")
+        if not arguments.quiet:
+            print(f"BatchMuxer {release}: http://{HOST}:{port} (PID {pid})", flush=True)
+            print(f"Access token: {configured.token or private_token(data, 'access-token')}", flush=True)
+        return
     try:
         listener = listen(arguments.port)
     except OSError as error:
@@ -125,7 +144,7 @@ def main() -> None:
             print(f"Access token: {token}", flush=True)
         if not arguments.no_open:
             threading.Thread(target=open_browser, args=(url,), daemon=True).start()
-        serve(create_app(settings), host=HOST, port=port, sock=listener)
+        serve(create_app(settings), host=HOST, port=port, sock=listener, parent_stdin=arguments.parent_stdin)
 
 
 if __name__ == "__main__":

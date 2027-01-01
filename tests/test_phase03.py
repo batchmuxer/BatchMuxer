@@ -68,6 +68,20 @@ class NamingMetadataTests(unittest.TestCase):
         self.assertEqual([(tag.name, tag.value) for tag in result.extra_tags],
                          [("RATING", "8.4"), ("SUMMARY", "Description")])
 
+    def test_tvmaze_uses_custom_tag_names_and_rejects_collisions(self):
+        key = EpisodeKey.parse("S01E02")
+        current = MetadataBundle(title=TitleMetadata(title="Manual"))
+        retrieved = MetadataBundle(title=TitleMetadata(title="Series"), episodes=(
+            EpisodeMetadata(episode=key, title="An episode", synopsis="Description"),
+        ))
+        options = TVmazeImportOptions(episodes=(key,), tags=("EPISODE_TITLE", "SUMMARY"),
+                                      tag_names={"EPISODE_TITLE": "Title", "SUMMARY": "Plot summary"})
+        episode, = apply_tvmaze_metadata(current, retrieved, options).episodes
+        self.assertEqual([(tag.name, tag.value) for tag in episode.extra_tags],
+                         [("TITLE", "An episode"), ("PLOT_SUMMARY", "Description")])
+        with self.assertRaisesRegex(ValueError, "different tag name"):
+            TVmazeImportOptions(tags=("EPISODE_TITLE", "SUMMARY"), tag_names={"EPISODE_TITLE": "summary"})
+
     def test_tag_xml_supports_inline_binary_and_rejects_file_reads(self):
         xml = '<Tags><Tag><Simple><Name>BINARY_TEST</Name><Binary>aGk=</Binary></Simple></Tag></Tags>'
         self.assertEqual(parse_tags(xml).findtext(".//Binary"), "aGk=")

@@ -38,8 +38,8 @@ export function SeasonPolicies({ inspection, policies, sources, onChange }: {
     }
   }
 
-  return <details className="tool-details" open={policies.length > 0 || undefined}>
-    <summary>Ambiguous tracks by season</summary>
+  return <section className="panel season-policies" aria-labelledby="season-policies-heading">
+    <div className="panel-head"><h2 id="season-policies-heading">Ambiguous tracks by season</h2></div>
     <p className="muted">Applies when a reference track has several matches. First match follows source path, then stream ID. Episode overrides take priority.</p>
     <div className="table-wrap"><table aria-label="Season ambiguity policies">
       <thead><tr><th scope="col">Season</th><th scope="col">When multiple tracks match</th><th scope="col">Preferred source</th></tr></thead>
@@ -62,5 +62,5 @@ export function SeasonPolicies({ inspection, policies, sources, onChange }: {
         </tr>;
       })}</tbody>
     </table></div>
-  </details>;
+  </section>;
 }

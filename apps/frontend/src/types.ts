@@ -50,7 +50,7 @@ export type PlanJob = {id: string; output_path: string; title: string|null; trac
 export type StoredPlan = {plan: {id: string; session_id: string; jobs: PlanJob[]; assets: Asset[]}; digest: string; approval: {approved_by: string; approved_at: string}|null; created_at: string};
 export type Job = {id: string; plan_id: string; output_job_id: string; output_path: string; state: 'queued'|'running'|'succeeded'|'failed'|'cancelled'; stage: string; progress: number; message: string; error: string|null; cancel_requested: boolean; updated_at: string; result: {size_bytes: number|null; artifact_dir: string; warning: string|null}|null};
 export type Tool = {name: string; executable: string|null; available: boolean};
-export type Config = {roots: string[]; workers: number; allow_network: boolean; allow_tvmaze?: boolean};
+export type Config = {roots: string[]; workers: number; allow_network: boolean; allow_tvmaze?: boolean; version?: string};
 export type Acquisition = {method: string; files: Snapshot[]; staging_path: string|null; warnings: Issue[]};
 export type AcquisitionJob = {
   id: string;

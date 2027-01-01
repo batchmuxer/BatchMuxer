@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../src/main';
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.removeItem('batchmuxer-theme'); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.removeItem('batchmuxer-theme'); localStorage.removeItem('batchmuxer-view-layout'); });
 
 const ok = (value: unknown) => new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 describe('BatchMuxer app', () => {
@@ -20,7 +20,7 @@ describe('BatchMuxer app', () => {
     fireEvent.click(screen.getByRole('button',{name:'Connect',exact:true}));
     await screen.findByRole('heading',{name:'Sources'});
     expect(container.querySelector('.utility-brand img')?.getAttribute('src')).toBe(logo);
-    expect(document.documentElement.dataset.theme).toBe('dark');
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
     fireEvent.click(screen.getByRole('button', { name: 'Light theme' }));
     expect(localStorage.getItem('batchmuxer-theme')).toBe('light');
     expect(screen.getByLabelText(/Media paths/)).toBeTruthy();
@@ -32,6 +32,28 @@ describe('BatchMuxer app', () => {
     expect(screen.getByText('Track list unavailable')).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'Queue',exact:true}));
     expect(screen.getByText('No queued jobs')).toBeTruthy();
+  });
+
+  test('renames and reorders tabs and saves view sizes', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => path === '/api/config'
+      ? ok({ roots: ['/media'], workers: 1, allow_network: false, version: '1.0.0' })
+      : ok([])));
+    const { container } = render(<App />);
+    fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'view-token' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    const tabs = within(await screen.findByRole('navigation', { name: 'Batch workspaces' }));
+    expect(screen.getByText('v1.0.0')).toBeTruthy();
+    fireEvent.click(screen.getByText('View', { exact: true }));
+    fireEvent.change(screen.getByLabelText('Rename Queue tab'), { target: { value: 'Jobs' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Move Queue tab left' }));
+    fireEvent.change(screen.getByLabelText('UI size'), { target: { value: '115' } });
+    fireEvent.change(screen.getByLabelText('Font size'), { target: { value: '16' } });
+    fireEvent.change(screen.getByLabelText('Tab width'), { target: { value: '128' } });
+    expect(tabs.getAllByRole('button').slice(-2).map(button => button.textContent)).toEqual(['Jobs', 'Review']);
+    expect(container.querySelector('.workspace-frame')?.getAttribute('style')).toContain('--workspace-font-size: 16px');
+    expect(JSON.parse(localStorage.getItem('batchmuxer-view-layout') ?? '{}')).toMatchObject({ uiSize: 115, tabWidth: 128 });
+    fireEvent.click(screen.getByRole('button', { name: 'Reset view' }));
+    expect(tabs.getAllByRole('button').at(-1)?.textContent).toBe('Queue');
   });
 
   test('shows service authentication errors', async () => {

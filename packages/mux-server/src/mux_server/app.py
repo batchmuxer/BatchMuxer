@@ -349,7 +349,7 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     @app.get("/api/config", dependencies=auth)
     def configuration():
         return {"roots": [str(p) for p in guard().roots], "workers": settings.workers, "allow_network": settings.allow_network,
-                "allow_tvmaze": settings.allow_tvmaze}
+                "allow_tvmaze": settings.allow_tvmaze, "version": __version__}
 
     @app.get("/api/tools", dependencies=auth)
     def tools():

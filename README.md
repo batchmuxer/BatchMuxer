@@ -31,13 +31,15 @@ BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It as
 - Enter episode reference titles in bulk with a configurable separator.
 - Find a series by TVmaze ID or name and select which episode names, descriptions, ratings, or dates to apply.
 - Choose and order TVmaze-derived tags independently of reference values.
+- Rename selected TVmaze fields before embedding them as Matroska tags.
 - Edit batch and per-episode container titles, embedded Matroska tags, and global tags XML.
 - Use format tokens in track names, reference titles, container titles, tags, filenames, and directory layouts.
 - Preview generated paths, choose filename separators, and detect existing or duplicate output paths.
 - Approve the exact resolved batch before enqueueing, with fresh approval required after changes.
 - Follow persistent jobs, progress, warnings, output paths, and logs, and cancel queued or running work.
 - Export and import editable batch settings as JSON.
-- Switch between dark and light themes and resume work across the compact workspace tabs.
+- Customize tab names and order, tab width, interface size, and font size in **View**.
+- Run in the foreground by default or start a background service with `--daemon`.
 - Run the same engine through Desktop, WebUI, CLI, Python, FastAPI, or Docker.
 
 ## Downloads
@@ -48,6 +50,8 @@ BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It as
 | Windows x86-64 | Run the edition’s `-portable.exe` | Run the edition’s `-setup.exe` |
 
 Desktop opens a native window with system file pickers. Standalone WebUI prints the browser address and access token in its terminal. On Linux, the installed browser launcher is `batchmuxer-web`. Desktop also offers **File → Open WebUI…** to open its own queue in the browser.
+
+Use `--daemon` on either edition’s executable to start its background browser service. Normal Desktop launches close their backend with the window, and normal WebUI launches run until their terminal process stops. [Foreground and daemon commands](docs/deployment.html#process-mode)
 
 Supply **FFmpeg**, **FFprobe**, and **MKVToolNix** through `PATH` or the portable executable’s adjacent `tools/` folder. Add Aria2 for URL downloads and 7-Zip for archives. Check **Input → Media tools** after starting BatchMuxer. [Installation and requirements](docs/installation.html)
 

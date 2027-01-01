@@ -43,6 +43,7 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
   const [pending, setPending] = useState<Metadata | null>(null);
   const [tvmazeEpisodes, setTvmazeEpisodes] = useState(new Set<string>());
   const [tvmazeSelectedTags, setTvmazeSelectedTags] = useState<TVmazeTag[]>([]);
+  const [tvmazeTagNames, setTvmazeTagNames] = useState<Partial<Record<TVmazeTag, string>>>({});
   const [tvmazeReferences, setTvmazeReferences] = useState(new Set<ReferenceField>(['title', 'airdate']));
   const [tvmazeSort, setTvmazeSort] = useState<SortKey>('episode');
   const [tvmazeDescending, setTvmazeDescending] = useState(false);
@@ -66,6 +67,11 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
   });
   const matchedTvmaze = new Set(pendingEpisodes.map(item => episodeLabel(item.episode)));
   const unmatchedTvmaze = pending ? episodes.filter(item => !matchedTvmaze.has(episodeLabel(item))) : [];
+  const tagNames = tvmazeSelectedTags.map(tag => [tag, (tvmazeTagNames[tag]?.trim().replace(/\s+/g, '_').toUpperCase() || tag)] as const);
+  const tagNameError = tagNames.some(([, name]) => !/^[A-Z][A-Z0-9_]{0,79}$/.test(name))
+    ? 'MKV tag names must start with a letter and contain only letters, numbers, and underscores.'
+    : new Set(tagNames.map(([, name]) => name)).size < tagNames.length
+      ? 'Give each selected field a different tag name.' : '';
   const current = { ...metadata, title: { ...metadata?.title, title, year: year ? Number(year) : null } };
   const movieAssets = series ? [] : inspection.matches.groups[0]?.assets ?? [];
   const movieAsset = movieAssets.find(item => item.source.path === movieSource)
@@ -249,7 +255,12 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
             </label>)}
           </fieldset>
           {!!tvmazeSelectedTags.length && <ol className="tvmaze-tag-order" aria-label="TVmaze tag order">
-            {tvmazeSelectedTags.map((tag, index) => <li key={tag}><code>{tag}</code>
+            {tagNames.map(([tag, name], index) => <li key={tag}>
+              <label className="field">{tvmazeTags[tag]} tag name
+                <input value={tvmazeTagNames[tag] ?? ''} placeholder={tag} maxLength={80}
+                  onChange={event => setTvmazeTagNames(values => ({ ...values, [tag]: event.target.value }))} />
+              </label>
+              <code>{name}</code>
               {[-1, 1].map(offset => <button type="button" key={offset} disabled={!tvmazeSelectedTags[index + offset]}
                 aria-label={`Move ${tag} ${offset < 0 ? 'up' : 'down'}`} onClick={() => setTvmazeSelectedTags(values => {
                   const order = [...values];
@@ -258,12 +269,14 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
                 })}>{offset < 0 ? '↑' : '↓'}</button>)}
             </li>)}
           </ol>}
-          <button type="button" disabled={loading || (!tvmazeSeriesTitle && (!tvmazeEpisodes.size || (!tvmazeReferences.size && !tvmazeSelectedTags.length)))}
+          {tagNameError && <p className="error" role="alert">{tagNameError}</p>}
+          <button type="button" disabled={loading || !!tagNameError || (!tvmazeSeriesTitle && (!tvmazeEpisodes.size || (!tvmazeReferences.size && !tvmazeSelectedTags.length)))}
             onClick={() => tvmaze(async () => {
               const next = await api.request<Metadata>('/api/metadata/apply-tvmaze', {
                 current, retrieved: pending, options: {
                   episodes: pendingEpisodes.filter(item => tvmazeEpisodes.has(episodeLabel(item.episode))).map(item => item.episode),
                   reference_fields: [...tvmazeReferences], series_title: tvmazeSeriesTitle, tags: tvmazeSelectedTags,
+                  tag_names: Object.fromEntries(tagNames.filter(([tag, name]) => tag !== name)),
                 },
               });
               onTitle(next.title.title);

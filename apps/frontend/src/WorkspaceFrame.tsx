@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { MouseEvent, ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties, MouseEvent, ReactNode } from 'react';
 import logo from './assets/batchmuxer-logo.png';
 import { applyTheme, readTheme } from './theme';
 
@@ -14,6 +14,37 @@ const tabLabels: Record<View, string> = {
   sources: 'Input', matching: 'Matching', tracks: 'Tracks', metadata: 'Metadata',
   output: 'Output', review: 'Review', queue: 'Queue',
 };
+
+const layoutKey = 'batchmuxer-view-layout';
+const fontSizes = [11, 12, 13, 14, 16, 18];
+const uiSizes = [85, 100, 115, 130];
+const tabWidths = [0, 96, 128, 160];
+const defaultLayout = {
+  order: workspaces.map(([view]) => view),
+  labels: {} as Partial<Record<View, string>>,
+  fontSize: 13,
+  uiSize: 100,
+  tabWidth: 0,
+};
+
+function readLayout(): typeof defaultLayout {
+  try {
+    const raw = JSON.parse(localStorage.getItem(layoutKey) ?? 'null');
+    if (!raw) return defaultLayout;
+    const order = defaultLayout.order;
+    return {
+      order: Array.isArray(raw.order) && raw.order.length === order.length
+        && order.every(view => raw.order.includes(view)) ? raw.order : order,
+      labels: Object.fromEntries(order.flatMap(view => typeof raw.labels?.[view] === 'string'
+        ? [[view, raw.labels[view].slice(0, 32)]] : [])),
+      fontSize: fontSizes.includes(raw.fontSize) ? raw.fontSize : defaultLayout.fontSize,
+      uiSize: uiSizes.includes(raw.uiSize) ? raw.uiSize : defaultLayout.uiSize,
+      tabWidth: tabWidths.includes(raw.tabWidth) ? raw.tabWidth : defaultLayout.tabWidth,
+    };
+  } catch {
+    return defaultLayout;
+  }
+}
 
 const tabIcons: Record<View, string> = {
   sources: 'M2 6h5l2 2h13v12H2z',
@@ -30,9 +61,10 @@ function WorkspaceIcon({ view }: { view: View }) {
     strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={tabIcons[view]} /></svg>;
 }
 
-export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, onOpenWeb, busy, batchName, destination,
+export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, onOpenWeb, busy, batchName, destination,
   onDestination, onReview, onBrowseDestination, readiness, warnings, episodeCount, sourceCount, activeJobs, children }: {
     desktop: boolean;
+    version?: string;
     view: View;
     onNavigate: (view: View) => void;
     onRefresh: () => void;
@@ -57,6 +89,16 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
     children: ReactNode;
   }) {
   const [theme, setTheme] = useState(readTheme);
+  const [layout, setLayout] = useState(readLayout);
+  const workspace = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    localStorage.setItem(layoutKey, JSON.stringify(layout));
+  }, [layout]);
+
+  useEffect(() => {
+    if (workspace.current) workspace.current.scrollTop = 0;
+  }, [view]);
 
   useEffect(() => {
     applyTheme(theme);
@@ -83,7 +125,20 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
     action();
   }
 
-  return <div className={`workspace-frame${desktop ? ' desktop-workspace' : ''}`} data-theme={theme}>
+  function moveTab(index: number, direction: number) {
+    const order = [...layout.order];
+    const destination = index + direction;
+    [order[index], order[destination]] = [order[destination], order[index]];
+    setLayout({ ...layout, order });
+  }
+
+  const style = {
+    '--workspace-font-size': `${layout.fontSize}px`,
+    '--workspace-scale': layout.uiSize / 100,
+    '--workspace-tab-width': layout.tabWidth ? `${layout.tabWidth}px` : 'auto',
+  } as CSSProperties;
+
+  return <div className={`workspace-frame${desktop ? ' desktop-workspace' : ''}`} data-theme={theme} style={style}>
     <header className="workspace-chrome">
       <div className="menu-bar">
         <strong className="utility-brand"><img src={logo} alt="" width="18" height="18" />BatchMuxer</strong>
@@ -99,6 +154,32 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
           <button type="button" disabled={busy} onClick={event => fromMenu(event, onRefresh)}>{desktop ? 'Refresh tools and queue' : 'Refresh from service'}</button>
           {!desktop && <button type="button" disabled={busy} onClick={event => fromMenu(event, onDisconnect)}>Disconnect</button>}
         </div></details>
+        <details className="workspace-menu"><summary>View</summary><div className="menu-items view-options">
+          <div className="view-scale">
+            <label className="field">UI size<select value={layout.uiSize}
+              onChange={event => setLayout({ ...layout, uiSize: Number(event.target.value) })}>
+              {uiSizes.map(size => <option key={size} value={size}>{size}%</option>)}
+            </select></label>
+            <label className="field">Font size<select value={layout.fontSize}
+              onChange={event => setLayout({ ...layout, fontSize: Number(event.target.value) })}>
+              {fontSizes.map(size => <option key={size} value={size}>{size} px</option>)}
+            </select></label>
+            <label className="field">Tab width<select value={layout.tabWidth}
+              onChange={event => setLayout({ ...layout, tabWidth: Number(event.target.value) })}>
+              {tabWidths.map(width => <option key={width} value={width}>{width ? `${width} px` : 'Fit label'}</option>)}
+            </select></label>
+          </div>
+          <fieldset className="view-tabs"><legend>Workspace tabs</legend>
+            {layout.order.map((tab, index) => <div className="view-tab-row" key={tab}>
+              <input aria-label={`Rename ${tabLabels[tab]} tab`} value={layout.labels[tab] ?? ''} placeholder={tabLabels[tab]}
+                maxLength={32} onChange={event => setLayout({ ...layout, labels: { ...layout.labels, [tab]: event.target.value } })} />
+              <button type="button" aria-label={`Move ${tabLabels[tab]} tab left`} disabled={!index} onClick={() => moveTab(index, -1)}>←</button>
+              <button type="button" aria-label={`Move ${tabLabels[tab]} tab right`} disabled={index === layout.order.length - 1}
+                onClick={() => moveTab(index, 1)}>→</button>
+            </div>)}
+          </fieldset>
+          <button type="button" onClick={() => setLayout(defaultLayout)}>Reset view</button>
+        </div></details>
         {!desktop && <details className="workspace-menu"><summary>Multiplexer</summary><div className="menu-items">
           <button type="button" onClick={event => fromMenu(event, onBrowse)}>Add files or directories</button>
           <button type="button" onClick={event => fromMenu(event, () => onNavigate('sources'))}>Manage sources</button>
@@ -107,13 +188,13 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
         <button type="button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? 'Dark theme' : 'Light theme'}</button>
       </div>
       <nav className="workspace-nav" aria-label="Batch workspaces">
-        {workspaces.map(([key]) => <button key={key} type="button"
+        {layout.order.map(key => <button key={key} type="button"
           aria-current={view === key ? 'page' : undefined} onClick={() => onNavigate(key)}>
-          <WorkspaceIcon view={key} />{tabLabels[key]}
+          <WorkspaceIcon view={key} /><span>{layout.labels[key]?.trim() || tabLabels[key]}</span>
         </button>)}
       </nav>
     </header>
-    <div className="workspace-body">
+    <div className="workspace-body" ref={workspace}>
       <main className="workspace-main">
         <h1 className="workspace-title">{workspaces.find(([key]) => key === view)?.[1]}</h1>
         {children}
@@ -133,6 +214,7 @@ export function WorkspaceFrame({ desktop, view, onNavigate, onRefresh, onDisconn
       {episodeCount !== null && <button type="button" onClick={() => onNavigate('matching')}>{episodeCount} episodes</button>}
       <button type="button" onClick={() => onNavigate('sources')}>{sourceCount} {sourceCount === 1 ? 'source' : 'sources'}</button>
       <button type="button" onClick={() => onNavigate('queue')}>{activeJobs} active jobs</button>
+      {version && <small className="workspace-version">v{version}</small>}
       </div>
     </footer>
   </div>;

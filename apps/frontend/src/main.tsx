@@ -525,8 +525,13 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
     </div>
   </main>;
 
+  const seasonControls = inspection?.session.kind === 'series' && !sourcesChanged
+    ? <SeasonPolicies inspection={inspection} policies={seasonPolicies} sources={revision?.settings.sources ?? stagedSources}
+        onChange={value => { setSeasonPolicies(value); clearPlan(); }} />
+    : null;
+
   return <WorkspaceFrame
-    desktop={!!desktop} view={view} onNavigate={navigate} onRefresh={() => { setQueueReconnect(value => value + 1); void action('Refreshing', () => refresh(api)); }}
+    desktop={!!desktop} version={config.version} view={view} onNavigate={navigate} onRefresh={() => { setQueueReconnect(value => value + 1); void action('Refreshing', () => refresh(api)); }}
     onDisconnect={disconnect} onNew={newSettings} onImport={() => settingsFile.current?.click()}
     onExport={exportSettings}
     onOpenWeb={desktop ? () => void action('Opening WebUI', async () => {
@@ -636,6 +641,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
           <button type="button" className="primary" onClick={() => navigate('tracks')}>Select tracks</button>
         </div>
         <Issues issues={issues} />
+        {seasonControls}
         <div className="table-wrap"><table>
           <thead><tr><th>{inspection.session.kind === 'series' ? 'Episode' : 'Movie'}</th><th>Source files</th><th>Assets</th><th>Status</th></tr></thead>
           <tbody>{inspection.matches.groups.map(group => <tr key={episodeLabel(group.episode)}>
@@ -657,6 +663,7 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
         <button className="primary" onClick={() => setView('sources')}>Go to sources</button>
       </Panel> : <>
         <Issues issues={issues}/>
+        {seasonControls}
         <TrackWorkspace key={inspection.session.id} inspection={inspection} reference={groupIndex} choices={choices} preview={preview ?? null}
           attachments={<AttachmentsWorkspace attachments={externalAttachments} onChange={updateAttachments} onBrowse={() => chooseLocation('attachments')} />}
           catalog={catalog} onAddSources={() => { navigate('sources'); chooseLocation('sources'); }}
@@ -668,12 +675,10 @@ export function App({ desktop = desktopBridge }: { desktop?: DesktopBridge | nul
             })));
             resetSelection();
           }} />
-        {inspection.session.kind === 'series' && <Panel title="Batch track matching">
+        {inspection.session.kind === 'series' && rules && <Panel title="Batch track matching">
           <div className="form">
-            <SeasonPolicies inspection={inspection} policies={seasonPolicies} sources={revision?.settings.sources ?? stagedSources}
-              onChange={value => { setSeasonPolicies(value); clearPlan(); }} />
-            {rules && <EpisodeOverrides inspection={inspection} rules={rules} overrides={overrides}
-              preview={preview ?? null} onChange={value => { setOverrides(value); clearPlan(); }} />}
+            <EpisodeOverrides inspection={inspection} rules={rules} overrides={overrides}
+              preview={preview ?? null} onChange={value => { setOverrides(value); clearPlan(); }} />
           </div>
         </Panel>}
         {selectionError && <p className="error" role="alert">{selectionError}</p>}

@@ -1,4 +1,5 @@
 import errno
+import json
 import os
 import signal
 import socket
@@ -71,8 +72,9 @@ def test_single_file_portable_uses_tools_beside_the_original_launcher(tmp_path, 
     assert os.environ["PATH"].split(os.pathsep) == [str(home), str(tools), system_path]
 
 
-@pytest.mark.skipif(os.name != "posix", reason="sends SIGINT directly to the server process")
-def test_sigint_closes_queue_stream_and_exits_without_traceback(tmp_path):
+@pytest.mark.skipif(os.name != "posix", reason="exercises POSIX process shutdown")
+@pytest.mark.parametrize("shutdown", ["interrupt", "parent_exit"])
+def test_shutdown_closes_queue_stream_and_exits_without_traceback(tmp_path, shutdown):
     media = tmp_path / "media"
     media.mkdir()
     token = "test-local-shutdown-token"
@@ -83,7 +85,10 @@ def test_sigint_closes_queue_stream_and_exits_without_traceback(tmp_path):
     request = Request(f"http://{launch.HOST}:{port}/api/queue/events", headers={"Authorization": f"Bearer {token}"})
     opener = build_opener(ProxyHandler({}))
     command = [sys.executable, "-m", "mux_server.launcher", "--port", str(port)]
-    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as server:
+    if shutdown == "parent_exit":
+        command.append("--parent-stdin")
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True) as server:
         try:
             deadline = time.monotonic() + 10
             while True:
@@ -97,7 +102,11 @@ def test_sigint_closes_queue_stream_and_exits_without_traceback(tmp_path):
             with stream:
                 assert stream.readline().startswith(b"data:")
                 assert stream.readline() == b"\n"
-                server.send_signal(signal.SIGINT)
+                if shutdown == "interrupt":
+                    server.send_signal(signal.SIGINT)
+                else:
+                    server.stdin.close()
+                    server.stdin = None
                 assert stream.read() == b""
                 output, _ = server.communicate(timeout=10)
             assert "Application shutdown complete." in output, output
@@ -106,3 +115,22 @@ def test_sigint_closes_queue_stream_and_exits_without_traceback(tmp_path):
         finally:
             if server.poll() is None:
                 server.kill()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="uses POSIX signals to terminate the test daemon")
+def test_daemon_returns_after_readiness_and_keeps_serving(tmp_path, monkeypatch):
+    media = tmp_path / "media"
+    media.mkdir()
+    monkeypatch.setenv("BATCHMUXER_ROOTS", str(media))
+    monkeypatch.setenv("BATCHMUXER_DATA_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("BATCHMUXER_TOKEN", "daemon-test-token")
+    command = [sys.executable, "-m", "mux_server.launcher", "--port", "0"]
+    pid, port = launch.start_daemon(command, tmp_path / "state")
+    try:
+        assert os.getsid(pid) == pid
+        opener = build_opener(ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/health", timeout=5) as response:
+            assert json.load(response)["version"] == "1.0.0"
+    finally:
+        os.kill(pid, signal.SIGTERM)
+        os.waitpid(pid, 0)

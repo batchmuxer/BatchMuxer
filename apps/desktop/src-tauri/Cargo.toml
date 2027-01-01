@@ -1,6 +1,6 @@
 [package]
 name = "batchmuxer-desktop"
-version = "0.1.0"
+version = "1.0.0"
 description = "BatchMuxer shared-engine desktop wrapper"
 edition = "2021"
 
@@ -17,7 +17,7 @@ serde_json = "1"
 gtk = "0.19"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 strip = "symbols"

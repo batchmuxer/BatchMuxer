@@ -177,6 +177,24 @@ class TVmazeImportOptions(Contract):
     reference_fields: tuple[ReferenceField, ...] | None = None
     series_title: bool = False
     tags: tuple[TVmazeTag, ...] = ()
+    tag_names: dict[TVmazeTag, str] = Field(default_factory=dict)
+
+    @field_validator("tag_names")
+    @classmethod
+    def normalize_tag_names(cls, values: dict[TVmazeTag, str]) -> dict[TVmazeTag, str]:
+        names = {key: re.sub(r"\s+", "_", value.strip()).upper() for key, value in values.items()}
+        if any(not re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", name) for name in names.values()):
+            raise ValueError("tag names must start with a letter and contain up to 80 letters, numbers, or underscores")
+        return names
+
+    @model_validator(mode="after")
+    def distinct_tag_names(self) -> TVmazeImportOptions:
+        if self.tag_names.keys() - set(self.tags):
+            raise ValueError("choose tag names only for selected TVmaze fields")
+        names = [self.tag_names.get(tag, tag) for tag in self.tags]
+        if len(names) != len(set(names)):
+            raise ValueError("each selected TVmaze field needs a different tag name")
+        return self
 
 
 def apply_tvmaze_metadata(current: MetadataBundle, retrieved: MetadataBundle,
@@ -203,11 +221,12 @@ def apply_tvmaze_metadata(current: MetadataBundle, retrieved: MetadataBundle,
                   "TVMAZE_SERIES_ID": str(retrieved.title.tvmaze_id) if retrieved.title.tvmaze_id else None}
         old = episodes.get(key, EpisodeMetadata(episode=fetched.episode))
         imported = {}
-        for name in options.tags:
-            value = values[name]
+        for field in options.tags:
+            value = values[field]
             if value:
                 if old.format_tokens:
                     value = value.replace("{", "{{").replace("}", "}}")
+                name = options.tag_names.get(field, field)
                 imported[name] = Tag(name=name, value=value)
         existing = tuple(tag for tag in old.extra_tags if tag.name not in imported)
         updates = {"extra_tags": (*existing, *imported.values()),

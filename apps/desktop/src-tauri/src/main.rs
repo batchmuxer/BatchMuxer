@@ -6,13 +6,15 @@ mod picker;
 use std::env;
 use std::io;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::process::ChildStdin;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 #[derive(Default)]
 struct Desktop {
     connection: OnceLock<Result<backend::Connection, String>>,
+    backend_stdin: Mutex<Option<ChildStdin>>,
     picking: tauri::async_runtime::Mutex<()>,
 }
 
@@ -44,8 +46,8 @@ impl ServicePaths {
         Ok(Self { runtime, state, media })
     }
 
-    fn start(&self) -> io::Result<backend::Connection> {
-        backend::start(self.runtime.as_deref(), &self.state, &self.media)
+    fn start(&self, daemon: bool) -> io::Result<backend::Service> {
+        backend::start(self.runtime.as_deref(), &self.state, &self.media, daemon)
     }
 }
 
@@ -138,14 +140,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let context = tauri::generate_context!();
     let paths = ServicePaths::resolve(&context)?;
     let arguments: Vec<_> = env::args_os().skip(1).collect();
-    if arguments.iter().any(|argument| argument == "--web") {
-        let connection = paths.start()?;
+    let daemon = arguments.iter().any(|argument| argument == "--daemon");
+    let web = arguments.iter().any(|argument| argument == "--web");
+    let version = arguments.iter().any(|argument| argument == "--version");
+    if daemon || web || version {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+        if version {
+            println!("BatchMuxer {}", context.package_info().version);
+            return Ok(());
+        }
+        let backend::Service { connection, child, pid, .. } = paths.start(daemon)?;
         let url = connection.url();
-        println!("BatchMuxer WebUI: {url}");
-        if arguments.iter().any(|argument| argument == "--no-open") {
+        println!("BatchMuxer WebUI: {url} (PID {pid})");
+        if daemon || arguments.iter().any(|argument| argument == "--no-open") {
             println!("Access token: {}", connection.token());
         } else if open_browser(&url).is_err() {
             eprintln!("WebUI is running. Open {url} in your browser.");
+        }
+        if let Some(mut child) = child {
+            // Child::wait closes its stdin first. Hold the pipe until the CLI exits.
+            let _owner = child.stdin.take();
+            let status = child.wait()?;
+            if !status.success() {
+                return Err(io::Error::other(format!("BatchMuxer service exited with {status}.")).into());
+            }
         }
         return Ok(());
     }
@@ -155,12 +177,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .setup(move |app| {
             let handle = app.handle().clone();
             thread::spawn(move || {
-                let connection = paths.start().map_err(|error| error.to_string());
+                let connection = paths.start(false).map(|service| {
+                    if let Some(mut child) = service.child {
+                        *handle.state::<Desktop>().backend_stdin.lock().unwrap() = child.stdin.take();
+                        thread::spawn(move || { let _ = child.wait(); });
+                    }
+                    service.connection
+                }).map_err(|error| error.to_string());
                 let _ = handle.state::<Desktop>().connection.set(connection);
             });
             Ok(())
         })
-        .run(context)?;
+        .build(context)?
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Desktop>().backend_stdin.lock().unwrap().take();
+            }
+        });
     Ok(())
 }
 

@@ -3,11 +3,13 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 
 const LOOPBACK: &str = "127.0.0.1";
 
@@ -17,6 +19,13 @@ pub struct Connection {
     token: String,
     #[serde(skip)]
     desktop_key: String,
+}
+
+pub struct Service {
+    pub connection: Connection,
+    pub child: Option<Child>,
+    pub pid: u32,
+    daemon: bool,
 }
 
 impl Connection {
@@ -83,7 +92,7 @@ fn credentials(state: &Path, port: u16) -> Option<Connection> {
     Some(Connection { port, token: token.to_owned(), desktop_key: desktop_key.to_owned() })
 }
 
-fn existing(state: &Path, release: &str) -> io::Result<Option<Connection>> {
+fn existing(state: &Path, release: &str) -> io::Result<Option<Service>> {
     let info = fs::read_to_string(state.join("desktop-service")).unwrap_or_default();
     let mut fields = info.lines();
     let Some(port) = fields.next().and_then(|value| value.parse::<u16>().ok()) else {
@@ -95,7 +104,9 @@ fn existing(state: &Path, release: &str) -> io::Result<Option<Connection>> {
     if fields.next() != Some(release) || connection.desktop_key.is_empty() {
         return Err(io::Error::other("A previous release is using the state directory. Stop its backend before launching this update."));
     }
-    Ok(Some(connection))
+    let pid = fields.next().and_then(|value| value.parse::<u32>().ok()).unwrap_or(0);
+    let daemon = fields.next() == Some("daemon");
+    Ok(Some(Service { connection, child: None, pid, daemon }))
 }
 
 fn backend_command(runtime: Option<&Path>) -> Command {
@@ -117,7 +128,7 @@ fn backend_command(runtime: Option<&Path>) -> Command {
     }
 }
 
-pub fn start(runtime: Option<&Path>, state: &Path, media: &Path) -> io::Result<Connection> {
+pub fn start(runtime: Option<&Path>, state: &Path, media: &Path, daemon: bool) -> io::Result<Service> {
     let release = match runtime {
         Some(runtime) => fs::read_to_string(runtime.join("VERSION"))?.trim().to_owned(),
         None => "desktop-development".to_owned(),
@@ -126,18 +137,30 @@ pub fn start(runtime: Option<&Path>, state: &Path, media: &Path) -> io::Result<C
     // Desktop and WebUI can be launched together. Only one backend may open this state.
     let lock = OpenOptions::new().write(true).create(true).truncate(false).open(state.join("desktop-start.lock"))?;
     lock.lock()?;
-    if let Some(connection) = existing(state, &release)? {
-        return Ok(connection);
+    if let Some(service) = existing(state, &release)? {
+        if daemon && !service.daemon {
+            return Err(io::Error::other("Close the foreground BatchMuxer instance before starting its daemon."));
+        }
+        return Ok(service);
     }
     let reservation = TcpListener::bind((LOOPBACK, 0))?;
     let port = reservation.local_addr()?.port();
     let mut command = backend_command(runtime);
     #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    command.creation_flags(if daemon { 0x00000208 } else { 0x08000000 }); // detached group or hidden console
+    #[cfg(unix)]
+    if daemon {
+        command.process_group(0);
+    }
     let child_log = File::create(state.join(format!("launcher-{}.log", std::process::id())))?;
     command.args(["--desktop", "--port", &port.to_string()])
         .env("BATCHMUXER_DATA_DIR", state)
-        .stdin(Stdio::null()).stdout(child_log.try_clone()?).stderr(child_log);
+        .stdout(child_log.try_clone()?).stderr(child_log);
+    if daemon {
+        command.stdin(Stdio::null());
+    } else {
+        command.arg("--parent-stdin").stdin(Stdio::piped());
+    }
     if std::env::var_os("BATCHMUXER_ROOTS").is_none_or(|roots| roots.is_empty()) {
         fs::create_dir_all(media)?;
         command.env("BATCHMUXER_ROOTS", media);
@@ -147,8 +170,10 @@ pub fn start(runtime: Option<&Path>, state: &Path, media: &Path) -> io::Result<C
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if let Some(connection) = credentials(state, port).filter(|connection| !connection.desktop_key.is_empty() && connection.healthy()) {
-            fs::write(state.join("desktop-service"), format!("{port}\n{release}\n{}\n", child.id()))?;
-            return Ok(connection);
+            let pid = child.id();
+            let mode = if daemon { "daemon" } else { "foreground" };
+            fs::write(state.join("desktop-service"), format!("{port}\n{release}\n{pid}\n{mode}\n"))?;
+            return Ok(Service { connection, child: if daemon { None } else { Some(child) }, pid, daemon });
         }
         if child.try_wait()?.is_some() {
             for _ in 0..10 {

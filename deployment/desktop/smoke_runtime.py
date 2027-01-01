@@ -145,6 +145,28 @@ def check_linux_browser(executable: Path, root: Path, env: dict[str, str], port:
     assert called.read_text(encoding="utf-8").splitlines() == ["open", url]
 
 
+def check_web_daemon(executable: Path, root: Path, env: dict[str, str]) -> None:
+    state = root / "web-daemon"
+    log = root / "web-daemon-launcher.log"
+    with socket.create_server(("127.0.0.1", 0)) as reservation:
+        port = reservation.getsockname()[1]
+    process = launch([str(executable), "--daemon", "--port", str(port)],
+                     {**env, "BATCHMUXER_DATA_DIR": str(state)}, log)
+    wait_exit(process, seconds=45)
+    result = re.search(r"\(PID (\d+)\)", log.read_text(encoding="utf-8"))
+    assert result, "The WebUI daemon launcher must report its PID."
+    try:
+        assert json.loads(request(port, "/health"))["status"] == "ok"
+    finally:
+        terminate(int(result[1]))
+        for _ in range(50):
+            try:
+                request(port, "/health")
+            except OSError:
+                break
+            time.sleep(0.1)
+
+
 def smoke(executable: Path, runtime: Path | None, *, desktop: bool) -> None:
     executable = executable.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="BatchMuxer smoke state ") as scratch:
@@ -160,7 +182,7 @@ def smoke(executable: Path, runtime: Path | None, *, desktop: bool) -> None:
         port = None
         try:
             if desktop:
-                command = [str(executable), "--web", "--no-open"]
+                command = [str(executable), "--web", "--no-open", "--daemon"]
                 first = launch(command, env, log)
                 second = launch(command, env, root / "parallel-launcher.log")
                 try:
@@ -171,7 +193,8 @@ def smoke(executable: Path, runtime: Path | None, *, desktop: bool) -> None:
                         if process.poll() is None:
                             terminate(process.pid)
                             process.wait(timeout=10)
-                port_text, running_version, _ = record.read_text(encoding="utf-8").splitlines()
+                port_text, running_version, _, mode = record.read_text(encoding="utf-8").splitlines()
+                assert mode == "daemon"
                 port = int(port_text)
                 if os.name != "nt":
                     check_linux_browser(executable, root, env, port)
@@ -193,8 +216,11 @@ def smoke(executable: Path, runtime: Path | None, *, desktop: bool) -> None:
             if desktop:
                 assert version == running_version
             check_server(runtime, state, media, port, desktop=desktop)
+            if not desktop:
+                check_web_daemon(executable, root, env)
         except Exception:
-            logs = [log, root / "parallel-launcher.log", *sorted(state.glob("launcher-*.log"))]
+            logs = [log, root / "parallel-launcher.log", root / "web-daemon-launcher.log",
+                    root / "web-daemon/daemon.log", *sorted(state.glob("launcher-*.log"))]
             for path in logs:
                 if path.is_file():
                     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -206,7 +232,7 @@ def smoke(executable: Path, runtime: Path | None, *, desktop: bool) -> None:
                 terminate(web_process.pid)
                 web_process.wait(timeout=10)
             if record.is_file():
-                _, _, pid = record.read_text(encoding="utf-8").splitlines()
+                pid = record.read_text(encoding="utf-8").splitlines()[2]
                 terminate(int(pid))
             if port is not None:
                 for _ in range(50):

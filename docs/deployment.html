@@ -41,7 +41,16 @@
         <p>Start the WebUI executable, or use the installed Linux command. For a headless system, choose an existing media directory and set the listening port:</p>
         <pre><code>batchmuxer-web --media-dir "$PWD/media" --port 8000 --no-open</code></pre>
         <p>Repeat <code>--media-dir</code> to authorize multiple roots. With the portable executable, use its filename in place of <code>batchmuxer-web</code>. Choose <code>--state-dir</code> to place the database and logs elsewhere. The packaged launcher listens on <code>127.0.0.1</code> and prints its browser URL and token. If the default port is occupied, the launcher can select an available port. An explicitly requested port must be free.</p>
-        <p>Press <kbd>Ctrl</kbd>+<kbd>C</kbd> in the launcher’s terminal for a clean shutdown. Closing only the browser leaves the service running.</p>
+  <p>Press <kbd>Ctrl</kbd>+<kbd>C</kbd> in the foreground WebUI terminal for a clean shutdown. Closing only the browser leaves the terminal service running.</p>
+</section>
+<section id="process-mode">
+  <h2>Foreground and daemon modes</h2>
+  <p>Desktop normally owns its local backend for the lifetime of the native window. WebUI normally runs until its terminal process exits. To start the service in the background, use <code>--daemon</code>:</p>
+  <pre><code>batchmuxer-web --daemon --media-dir "$PWD/media"
+batchmuxer-desktop --daemon
+uv run batchmuxer-server --daemon</code></pre>
+  <p>For a portable or Windows edition, substitute its executable name. A daemon launch reports the URL and the process ID after startup. Start a daemon before opening Desktop to let the native window attach to that service. To review startup, inspect <code>daemon.log</code> for standalone WebUI or the Desktop launcher log in its state directory.</p>
+  <p>Wait for active work to finish before stopping a daemon. On Linux send <code>kill -TERM &lt;pid&gt;</code> to the reported process. On Windows use the reported PID in Task Manager.</p>
       </section>
       <section id="configuration">
         <h2>Environment settings</h2>

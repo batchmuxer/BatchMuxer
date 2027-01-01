@@ -155,7 +155,7 @@ fn run() -> io::Result<i32> {
     }
     #[cfg(windows)]
     {
-        if cfg!(desktop) && !args.iter().any(|argument| argument == "--web") {
+        if cfg!(desktop) && !args.iter().any(|argument| argument == "--web" || argument == "--daemon" || argument == "--version") {
             command.spawn()?;
             Ok(0)
         } else {
