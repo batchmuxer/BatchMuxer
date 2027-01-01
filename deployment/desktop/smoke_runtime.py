@@ -112,8 +112,10 @@ def launch(command: list[str], env: dict[str, str], log: Path) -> subprocess.Pop
 
 
 def cached_runtime(root: Path, desktop: bool) -> Path:
-    kind = "desktop" if desktop else "web"
-    cache = root / ("BatchMuxer/cache" if os.name == "nt" else "batchmuxer") / kind
+    if os.name == "nt":
+        cache = root / "BatchMuxer/c" / ("d" if desktop else "w")
+    else:
+        cache = root / "batchmuxer" / ("desktop" if desktop else "web")
     (runtime,) = cache.glob("*/batchmuxer-runtime")
     return runtime.resolve(strict=True)
 
@@ -182,6 +184,12 @@ def smoke(executable: Path, runtime: Path | None, *, desktop: bool) -> None:
 
             runtime = runtime.resolve(strict=True) if runtime else cached_runtime(cache, desktop)
             version = check_runtime(runtime)
+            if os.name == "nt":
+                # LoadLibrary has a separate path budget from Python's filesystem calls.
+                extensions = list(runtime.glob("python/**/*.pyd"))
+                assert extensions, "No Python native extensions found in the Windows runtime."
+                longest = max(extensions, key=lambda path: len(str(path).encode("utf-16-le")))
+                assert len(str(longest).encode("utf-16-le")) < 520, f"Native extension path is too long: {longest}"
             if desktop:
                 assert version == running_version
             check_server(runtime, state, media, port, desktop=desktop)

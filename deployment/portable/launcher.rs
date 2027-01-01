@@ -22,14 +22,14 @@ fn data_home() -> io::Result<PathBuf> {
 
 fn portable_cache() -> io::Result<PathBuf> {
     #[cfg(windows)]
-    let path = data_home()?.join("BatchMuxer/cache");
+    let path = data_home()?.join("BatchMuxer/c").join(if cfg!(desktop) { "d" } else { "w" });
     #[cfg(not(windows))]
     let path = env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .ok_or_else(|| io::Error::other("Could not locate the user cache directory."))?
-        .join("batchmuxer");
-    Ok(path.join(EDITION))
+        .join("batchmuxer").join(EDITION);
+    Ok(path)
 }
 
 fn extract(mut archive: impl Read, destination: &Path) -> io::Result<()> {
@@ -69,7 +69,12 @@ fn unpack(executable: &Path) -> io::Result<Option<PathBuf>> {
     let offset = size.checked_sub(FOOTER_LEN).and_then(|end| end.checked_sub(length))
         .filter(|offset| *offset > 0 && length > 0)
         .ok_or_else(|| io::Error::other("The BatchMuxer portable payload is damaged."))?;
-    let identifier: String = footer[16..].iter().map(|byte| format!("{byte:02x}")).collect();
+    // Leave space below Windows MAX_PATH for Python's nested native extension paths.
+    #[cfg(windows)]
+    let digest = &footer[16..28];
+    #[cfg(not(windows))]
+    let digest = &footer[16..];
+    let identifier: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let cache = portable_cache()?;
     let runtime = cache.join(identifier);
     if runtime.join("batchmuxer-runtime/launch.py").is_file() {
@@ -79,7 +84,7 @@ fn unpack(executable: &Path) -> io::Result<Option<PathBuf>> {
     fs::create_dir_all(&cache)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?.as_nanos();
-    let staging = cache.join(format!(".extract-{}-{nonce}", process::id()));
+    let staging = cache.join(format!(".t-{:x}-{:08x}", process::id(), nonce as u32));
     fs::create_dir(&staging)?;
     let result = (|| {
         file.seek(SeekFrom::Start(offset))?;
