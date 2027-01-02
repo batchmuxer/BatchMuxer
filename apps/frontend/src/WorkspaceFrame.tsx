@@ -1,18 +1,41 @@
-import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties, MouseEvent, ReactNode } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import logo from './assets/batchmuxer-logo.png';
-import { applyTheme, readTheme } from './theme';
+import { applyTheme, readTheme, themeLabels } from './theme';
+import type { Theme } from './theme';
 
 export const workspaces = [
   ['sources', 'Sources'], ['matching', 'Matching'],
   ['tracks', 'Multiplexer'], ['metadata', 'Metadata'], ['output', 'Output'],
-  ['review', 'Review'], ['queue', 'Queue'],
+  ['review', 'Review'], ['queue', 'Queue'], ['history', 'History'],
 ] as const;
 export type View = typeof workspaces[number][0];
+type MenuName = 'File' | 'View' | 'Multiplexer' | 'Theme';
+
+function WorkspaceMenu({ name, open, activeMenu, onOpen, children }: {
+  name: MenuName; open: boolean; activeMenu: boolean; onOpen: (menu: MenuName | null) => void; children: ReactNode;
+}) {
+  const id = useId();
+  return <div className={`workspace-menu${name === 'Theme' ? ' theme-menu' : ''}`}
+    onPointerEnter={event => { if (activeMenu && event.pointerType !== 'touch') onOpen(name); }}>
+    <button type="button" aria-expanded={open} aria-controls={id}
+      onClick={() => onOpen(open ? null : name)}
+      onKeyDown={event => {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          onOpen(name);
+          const menu = event.currentTarget.parentElement;
+          requestAnimationFrame(() => menu?.querySelector<HTMLElement>('.menu-items button:not(:disabled), .menu-items select')?.focus());
+        }
+      }}>{name}</button>
+    {open && <div id={id} className={`menu-items${name === 'View' ? ' view-options' : ''}`}
+      role="group" aria-label={name === 'Theme' ? 'Color theme' : `${name} options`}>{children}</div>}
+  </div>;
+}
 
 const tabLabels: Record<View, string> = {
   sources: 'Input', matching: 'Matching', tracks: 'Tracks', metadata: 'Metadata',
-  output: 'Output', review: 'Review', queue: 'Queue',
+  output: 'Output', review: 'Review', queue: 'Queue', history: 'History',
 };
 
 const layoutKey = 'batchmuxer-view-layout';
@@ -32,9 +55,9 @@ function readLayout(): typeof defaultLayout {
     const raw = JSON.parse(localStorage.getItem(layoutKey) ?? 'null');
     if (!raw) return defaultLayout;
     const order = defaultLayout.order;
+    const savedOrder = Array.isArray(raw.order) ? raw.order.filter((view: View) => order.includes(view)) : [];
     return {
-      order: Array.isArray(raw.order) && raw.order.length === order.length
-        && order.every(view => raw.order.includes(view)) ? raw.order : order,
+      order: [...new Set<View>([...savedOrder, ...order])],
       labels: Object.fromEntries(order.flatMap(view => typeof raw.labels?.[view] === 'string'
         ? [[view, raw.labels[view].slice(0, 32)]] : [])),
       fontSize: fontSizes.includes(raw.fontSize) ? raw.fontSize : defaultLayout.fontSize,
@@ -54,6 +77,7 @@ const tabIcons: Record<View, string> = {
   output: 'M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4',
   review: 'M5 3h10l4 4v14H5zm3 10 3 3 5-6',
   queue: 'M5 5h14v14H5zm3 4h8m-8 3h8m-8 3h8',
+  history: 'M4 5v5h5M4 10a8 8 0 1 1 1 8m7-11v5l3 2',
 };
 
 function WorkspaceIcon({ view }: { view: View }) {
@@ -62,7 +86,8 @@ function WorkspaceIcon({ view }: { view: View }) {
 }
 
 export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, onDisconnect, onBrowse, onAddFolder, onNew, onImport, onExport, onOpenWeb, busy, batchName, batchKind, destination,
-  onDestination, onReview, onBrowseDestination, readiness, warnings, episodeCount, sourceCount, activeJobs, children }: {
+  onDestination, onReview, onBrowseDestination, readiness, warnings, episodeCount, sourceCount, activeJobs, children,
+  jobTabs, active = true, metadataOnly = false, workflowLabel }: {
     desktop: boolean;
     version?: string;
     view: View;
@@ -88,10 +113,17 @@ export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, 
     sourceCount: number;
     activeJobs: number;
     children: ReactNode;
+    jobTabs?: ReactNode;
+    active?: boolean;
+    metadataOnly?: boolean;
+    workflowLabel: string;
   }) {
   const [theme, setTheme] = useState(readTheme);
   const [layout, setLayout] = useState(readLayout);
   const workspace = useRef<HTMLDivElement>(null);
+  const menuBar = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<MenuName | null>(null);
+  const destinationId = useId();
 
   useEffect(() => {
     localStorage.setItem(layoutKey, JSON.stringify(layout));
@@ -102,27 +134,49 @@ export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, 
   }, [view]);
 
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
+    if (active) {
+      setTheme(readTheme());
+      applyTheme(readTheme());
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !menuBar.current?.contains(event.target.closest('.workspace-menu'))) setMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const opener = menuBar.current?.querySelector<HTMLButtonElement>('.workspace-menu > button[aria-expanded="true"]');
+      setMenu(null);
+      if (menuBar.current?.contains(document.activeElement)) opener?.focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    window.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      window.removeEventListener('keydown', escape);
+    };
+  }, [menu]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || busy) return;
+      if (!active || !(event.ctrlKey || event.metaKey) || busy) return;
       const key = event.key.toLowerCase();
       if (key === 's') {
         event.preventDefault();
-        onExport();
+        if (!metadataOnly) onExport();
       } else if (key === 'o') {
         event.preventDefault();
-        onImport();
+        if (!metadataOnly) onImport();
       }
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [onExport, onImport, busy]);
+  }, [onExport, onImport, busy, active, metadataOnly]);
 
-  function fromMenu(event: MouseEvent<HTMLButtonElement>, action: () => void) {
-    event.currentTarget.closest('details')?.removeAttribute('open');
+  function fromMenu(action: () => void) {
+    setMenu(null);
     action();
   }
 
@@ -138,24 +192,25 @@ export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, 
     '--workspace-scale': layout.uiSize / 100,
     '--workspace-tab-width': layout.tabWidth ? `${layout.tabWidth}px` : 'auto',
   } as CSSProperties;
+  const menuProps = { activeMenu: menu !== null, onOpen: setMenu };
 
   return <div className={`workspace-frame${desktop ? ' desktop-workspace' : ''}`} data-theme={theme} style={style}>
     <header className="workspace-chrome">
-      <div className="menu-bar">
+      <div className="menu-bar" ref={menuBar}>
         <strong className="utility-brand"><img src={logo} alt="" width="18" height="18" />BatchMuxer</strong>
-        <details className="workspace-menu"><summary>File</summary><div className="menu-items">
-          <button type="button" disabled={busy} onClick={event => fromMenu(event, onNew)}>New</button>
+        <WorkspaceMenu name="File" open={menu === 'File'} {...menuProps}>
+          <button type="button" disabled={busy} onClick={() => fromMenu(onNew)}>New</button>
           {desktop && <>
-            <button type="button" disabled={busy} onClick={event => fromMenu(event, onBrowse)}>Add files…</button>
-            <button type="button" disabled={busy} onClick={event => fromMenu(event, onAddFolder)}>Add folder…</button>
+            <button type="button" disabled={busy} onClick={() => fromMenu(onBrowse)}>Add files…</button>
+            <button type="button" disabled={busy} onClick={() => fromMenu(onAddFolder)}>Add folder…</button>
           </>}
-          <button type="button" disabled={busy} onClick={event => fromMenu(event, onImport)}>Import settings…</button>
-          <button type="button" disabled={busy} onClick={event => fromMenu(event, onExport)}>Export settings…</button>
-          {onOpenWeb && <button type="button" disabled={busy} onClick={event => fromMenu(event, onOpenWeb)}>Open WebUI…</button>}
-          <button type="button" disabled={busy} onClick={event => fromMenu(event, onRefresh)}>{desktop ? 'Refresh tools and queue' : 'Refresh from service'}</button>
-          {!desktop && <button type="button" disabled={busy} onClick={event => fromMenu(event, onDisconnect)}>Disconnect</button>}
-        </div></details>
-        <details className="workspace-menu"><summary>View</summary><div className="menu-items view-options">
+          {!metadataOnly && <><button type="button" disabled={busy} onClick={() => fromMenu(onImport)}>Import settings…</button>
+          <button type="button" disabled={busy} onClick={() => fromMenu(onExport)}>Export settings…</button></>}
+          {onOpenWeb && <button type="button" disabled={busy} onClick={() => fromMenu(onOpenWeb)}>Open WebUI…</button>}
+          <button type="button" disabled={busy} onClick={() => fromMenu(onRefresh)}>{desktop ? 'Refresh tools and queue' : 'Refresh from service'}</button>
+          {!desktop && <button type="button" disabled={busy} onClick={() => fromMenu(onDisconnect)}>Disconnect</button>}
+        </WorkspaceMenu>
+        <WorkspaceMenu name="View" open={menu === 'View'} {...menuProps}>
           <div className="view-scale">
             <label className="field">UI size<select value={layout.uiSize}
               onChange={event => setLayout({ ...layout, uiSize: Number(event.target.value) })}>
@@ -180,16 +235,20 @@ export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, 
             </div>)}
           </fieldset>
           <button type="button" onClick={() => setLayout(defaultLayout)}>Reset view</button>
-        </div></details>
-        {!desktop && <details className="workspace-menu"><summary>Multiplexer</summary><div className="menu-items">
-          <button type="button" onClick={event => fromMenu(event, onBrowse)}>Add files or directories</button>
-          <button type="button" onClick={event => fromMenu(event, () => onNavigate('sources'))}>Manage sources</button>
-        </div></details>}
+        </WorkspaceMenu>
+        {!desktop && <WorkspaceMenu name="Multiplexer" open={menu === 'Multiplexer'} {...menuProps}>
+          <button type="button" onClick={() => fromMenu(onBrowse)}>Add files or directories</button>
+          <button type="button" onClick={() => fromMenu(() => onNavigate('sources'))}>Manage sources</button>
+        </WorkspaceMenu>}
         <div className="spacer" />
-        <button type="button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? 'Dark theme' : 'Light theme'}</button>
+        <WorkspaceMenu name="Theme" open={menu === 'Theme'} {...menuProps}>
+          {(Object.keys(themeLabels) as Theme[]).map(option => <button key={option} type="button" aria-pressed={theme === option}
+            onClick={() => fromMenu(() => { applyTheme(option); setTheme(option); })}>{themeLabels[option]}</button>)}
+        </WorkspaceMenu>
       </div>
+      {jobTabs}
       <nav className="workspace-nav" aria-label="Batch workspaces">
-        {layout.order.map(key => <button key={key} type="button"
+        {layout.order.filter(key => !metadataOnly || !['matching', 'tracks', 'output'].includes(key)).map(key => <button key={key} type="button"
           aria-current={view === key ? 'page' : undefined} onClick={() => onNavigate(key)}>
           <WorkspaceIcon view={key} /><span>{layout.labels[key]?.trim() || tabLabels[key]}</span>
         </button>)}
@@ -200,22 +259,22 @@ export function WorkspaceFrame({ desktop, version, view, onNavigate, onRefresh, 
         <div className="workspace-heading">
           <span className="workspace-heading-icon"><WorkspaceIcon view={view} /></span>
           <h1 className="workspace-title">{workspaces.find(([key]) => key === view)?.[1]}</h1>
-          {batchName && <span className="batch-identity"><small>{batchKind === 'movie' ? 'Movie' : 'Series'}</small>
-            <span title={batchName}>{batchName}</span></span>}
+          <span className="batch-identity"><small>{workflowLabel} · {batchKind === 'movie' ? 'Movie' : 'Series'}</small>
+            {batchName && <span title={batchName}>{batchName}</span>}</span>
         </div>
         {children}
       </main>
     </div>
     <footer className="workspace-footer">
       <div className="batch-toolbar">
-        <label htmlFor="workspace-destination">Destination</label>
-        <input id="workspace-destination" value={destination} onChange={event => onDestination(event.target.value)} />
+        <label htmlFor={destinationId}>Destination</label>
+        <input id={destinationId} value={destination} onChange={event => onDestination(event.target.value)} />
         <button type="button" onClick={onBrowseDestination}>Choose directory</button>
-        <button className="primary" type="button" onClick={onReview}>Review batch</button>
+        <button className="primary" type="button" onClick={onReview}>{metadataOnly ? 'Open metadata editor' : workflowLabel === 'Single Mux' ? 'Review output' : 'Review batch'}</button>
       </div>
       <div className="status-bar" aria-label="Workspace status">
       <span role="status">{readiness}</span>
-      <button type="button" onClick={() => onNavigate('matching')}>{warnings} warnings</button>
+      <button type="button" onClick={() => onNavigate(metadataOnly ? 'metadata' : 'matching')}>{warnings} warnings</button>
       {episodeCount !== null && <button type="button" onClick={() => onNavigate('matching')}>{episodeCount} episodes</button>}
       <button type="button" onClick={() => onNavigate('sources')}>{sourceCount} {sourceCount === 1 ? 'source' : 'sources'}</button>
       <button type="button" onClick={() => onNavigate('queue')}>{activeJobs} active jobs</button>

@@ -29,7 +29,7 @@ class Settings:
     roots: tuple[Path, ...] = ()
     data_dir: Path = Path.home() / ".batchmuxer"
     workers: int = 1
-    allow_network: bool = False
+    allow_network: bool = True
     allow_tvmaze: bool = True
     frontend: Path | None = None
     desktop_key: str = ""
@@ -42,7 +42,7 @@ class Settings:
                    roots=tuple(Path(p) for p in os.getenv("BATCHMUXER_ROOTS", "").split(os.pathsep) if p),
                    data_dir=Path(os.getenv("BATCHMUXER_DATA_DIR", str(Path.home() / ".batchmuxer"))),
                    workers=int(os.getenv("BATCHMUXER_WORKERS", "1")),
-                   allow_network=os.getenv("BATCHMUXER_ALLOW_NETWORK", "0") == "1",
+                   allow_network=os.getenv("BATCHMUXER_ALLOW_NETWORK", "1") == "1",
                    allow_tvmaze=os.getenv("BATCHMUXER_ALLOW_TVMAZE", "1") == "1",
                    frontend=Path(frontend) if frontend else default_frontend if default_frontend.is_dir() else None)
 

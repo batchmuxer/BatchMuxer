@@ -4,7 +4,7 @@ import type { Choice, Group, Inspection, Preview, Stream, TrackFlag, TrackOption
 import { baseChoice, basename, episodeLabel, sizeLabel, trackFlagLabels, trackKey } from './types';
 import { AudioControls } from './AudioControls';
 import { TrackOptions } from './TrackOptions';
-import { FormatTokens, insertToken } from './FormatTokens';
+import { FormatField } from './FormatTokens';
 
 const selectableKinds = new Set(['video', 'audio', 'subtitle', 'attachment']);
 const codecs = ['opus', 'aac', 'ac3', 'eac3', 'flac', 'vorbis', 'mp3', 'pcm'];
@@ -43,9 +43,10 @@ function Divider({ label, size, onResize, reverse = false }: {
     }} />;
 }
 
-export function TrackWorkspace({ inspection, reference, choices, draftTracks = {}, preview, catalog, onAddSources, onReference, onToggle, onEdit, onReorder, onUseOnly, attachments }: {
+export function TrackWorkspace({ inspection, reference, single = false, choices, draftTracks = {}, preview, catalog, onAddSources, onReference, onToggle, onEdit, onReorder, onUseOnly, attachments }: {
   inspection: Inspection;
   reference: number;
+  single?: boolean;
   choices: Record<string, Choice>;
   draftTracks?: Record<string, Choice>;
   preview: Preview | null;
@@ -67,7 +68,6 @@ export function TrackWorkspace({ inspection, reference, choices, draftTracks = {
   const [propertyWidth, setPropertyWidth] = useState(() => savedSize('batchmuxer-property-width', 336));
   const [dragged, setDragged] = useState<string | null>(null);
   const [target, setTarget] = useState<string | null>(null);
-  const nameInput = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState('');
   const series = inspection.session.kind === 'series';
@@ -152,8 +152,8 @@ export function TrackWorkspace({ inspection, reference, choices, draftTracks = {
     <div className="track-toolbar row-actions">
       {series && <button type="button" aria-expanded={showEpisodes} onClick={() => setShowEpisodes(value => !value)}>Episodes</button>}
       <strong>{series ? episodeLabel(group?.episode ?? null) : inspection.session.name}</strong>
-      {editable && series && <span className="badge green">Reference</span>}
-      {!editable && <button type="button" disabled={!tracks.length} onClick={() => { onReference(episode); setSelected([]); }}>Use as reference</button>}
+      {editable && series && <span className="badge green">{single ? 'Selected episode' : 'Reference'}</span>}
+      {!editable && <button type="button" disabled={!tracks.length} onClick={() => { onReference(episode); setSelected([]); }}>{single ? 'Mux this episode' : 'Use as reference'}</button>}
       <div className="spacer" />
       <button type="button" aria-expanded={showProperties} onClick={() => setShowProperties(value => !value)}>Track properties</button>
     </div>
@@ -162,8 +162,8 @@ export function TrackWorkspace({ inspection, reference, choices, draftTracks = {
       <ul aria-label="Episode navigator">{inspection.matches.groups.map((item, index) => {
         if (onlyUnresolved && !isUnresolved(item)) return null;
         return <li key={episodeLabel(item.episode)}><button type="button" aria-current={episode === index ? 'true' : undefined}
-          onClick={() => { setEpisode(index); setSelected([]); }}>
-          {episodeLabel(item.episode)} {index === reference && <small>Reference</small>}{isUnresolved(item) && <small>Needs review</small>}
+          onClick={() => { setEpisode(index); setSelected([]); if (single && index !== reference) onReference(index); }}>
+          {episodeLabel(item.episode)} {index === reference && <small>{single ? 'Selected' : 'Reference'}</small>}{isUnresolved(item) && <small>Needs review</small>}
         </button></li>;
       })}</ul>
     </aside>}
@@ -266,12 +266,10 @@ export function TrackWorkspace({ inspection, reference, choices, draftTracks = {
             <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: '', title_format: null })}>Clear track name</button>
             <button type="button" onClick={() => onEdit(editableTracks.map(item => item.key), { title: null, title_format: null })}>Preserve track name</button>
           </div>
-          <label className="field property-wide">Track name format<input ref={nameInput} maxLength={500}
+          <FormatField label="Track name format" className="property-wide" series={series} track maxLength={500}
             value={editableTracks.every(item => editorChoices[item.key].title_format === selectedChoice?.title_format) ? selectedChoice?.title_format ?? '' : ''}
             placeholder={series ? '{episode_label} — {episode_title}' : '{title} — {track_title}'}
-            onChange={event => onEdit(editableTracks.map(item => item.key), { title_format: event.target.value || null })} /></label>
-          <FormatTokens series={series} track onInsert={token => insertToken(nameInput.current?.value ?? '', token, nameInput.current,
-            value => onEdit(editableTracks.map(item => item.key), { title_format: value }))} />
+            onChange={value => onEdit(editableTracks.map(item => item.key), { title_format: value || null })} />
           {selectedTrack && positions.has(selectedTrack.key) && <div className="row-actions">
             <button type="button" disabled={positions.get(selectedTrack.key) === 0}
               onClick={() => onReorder(selectedTrack.key, order[positions.get(selectedTrack.key)! - 1])}>Move track up</button>

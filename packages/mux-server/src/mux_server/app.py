@@ -10,13 +10,16 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import Field, ValidationError
+from pydantic import Field, SecretStr, ValidationError
 
 from mux_core import __version__
-from mux_core.acquisition import ARCHIVE_EXTENSIONS, AcquisitionLimits, ArchiveBackend, URLBackend, acquire_archive, acquire_local, acquire_url
+from mux_core.acquisition import (AcquisitionLimits, ArchiveBackend, AriaOptions, DownloadSource, URLBackend,
+                                  acquire_archive, acquire_local, acquire_url, validate_archive_volumes)
 from mux_core.acquisition_jobs import AcquisitionJob, AcquisitionSpec, ArchiveJobSpec, URLJobSpec
 from mux_core.backends import discover_tools
 from mux_core.drafts import DraftAttachment, DraftSettings, SessionDraft, WorkspaceDocument, WorkspaceSettings, draft_inventory
@@ -28,7 +31,8 @@ from mux_core.models import Contract, ExternalAttachment, SessionKind, SourceSna
 from mux_core.output import OutputNaming, OutputPreview, materialize_plan, preview_outputs
 from mux_core.scheduler import Scheduler
 from mux_core.selection import EpisodeOverride, SeasonAmbiguityPolicy, SelectionPreview, SelectionTemplate, TrackRule, derive_template, preview_selection, resolve_choices
-from mux_core.storage import JobRecord, Store, StoredPlan
+from mux_core.metadata_edit import FileMetadataChanges, MetadataInventory, inspect_metadata, prepare_metadata_plan
+from mux_core.storage import FINISHED_STATES, JobRecord, Store, StoredPlan
 from mux_core.track_options import OPTIONS
 from .config import RootGuard, Settings
 from .queue_events import QueueEvents
@@ -69,6 +73,8 @@ class MediaListing(Contract):
 
 class ArchiveRequest(Contract):
     path: Path
+    volumes: tuple[Path, ...] = Field(default=(), max_length=99)
+    password: SecretStr | None = None
     workspace: Path
     backend: ArchiveBackend = "auto"
     limits: AcquisitionLimits = Field(default_factory=AcquisitionLimits)
@@ -81,10 +87,18 @@ class URLRequest(Contract):
     backend: URLBackend = "auto"
     allow_network: bool = False
     limits: AcquisitionLimits = Field(default_factory=AcquisitionLimits)
+    options: AriaOptions | None = None
 
 
 class BackgroundURLRequest(URLRequest):
     extract: bool = False
+    parts: tuple[DownloadSource, ...] = Field(default=(), max_length=99)
+    password: SecretStr | None = None
+
+
+class BatchAcquisitionRequest(Contract):
+    archives: tuple[ArchiveRequest, ...] = Field(default=(), max_length=30)
+    downloads: tuple[BackgroundURLRequest, ...] = Field(default=(), max_length=30)
 
 
 class SessionRequest(Contract):
@@ -131,6 +145,7 @@ class PlanRequest(PreviewRequest, OutputRequest):
 class WorkspaceSelectionRequest(Contract):
     inspection_id: UUID
     reference: EpisodeKey | None = None
+    single: bool = False
     choices: tuple[TrackChoice, ...] = Field(min_length=1)
     overrides: tuple[EpisodeOverride, ...] = ()
     season_policies: tuple[SeasonAmbiguityPolicy, ...] = ()
@@ -155,6 +170,22 @@ class MetadataRequest(Contract):
     session_id: UUID
     show_id: int = Field(gt=0)
     allow_network: bool = False
+
+
+class MetadataFileLookup(Contract):
+    show_id: int = Field(gt=0)
+    episodes: tuple[EpisodeKey, ...] = Field(min_length=1, max_length=2000)
+    allow_network: bool = False
+
+
+class MetadataInspectionRequest(Contract):
+    paths: tuple[Path, ...] = Field(min_length=1)
+    recursive: bool = True
+
+
+class MetadataPlanRequest(Contract):
+    destination: Path
+    changes: tuple[FileMetadataChanges, ...] = Field(min_length=1)
 
 
 class TVmazeApplyRequest(Contract):
@@ -200,7 +231,8 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
                 def acquisition_paths(specification: AcquisitionSpec) -> None:
                     guard.path(specification.workspace)
                     if isinstance(specification, ArchiveJobSpec):
-                        guard.path(specification.archive.path)
+                        for source in (specification.archive, *specification.volumes):
+                            guard.path(source.path)
 
                 scheduler = Scheduler(store, guard.data / "artifacts", workers=settings.workers, guard=guard.plan,
                                       acquisition_guard=acquisition_paths, allow_acquisition_network=settings.allow_network, **kwargs)
@@ -254,6 +286,14 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     @app.exception_handler(ValidationError)
     def invalid(_request: Request, exc: ValidationError):
         return JSONResponse(status_code=422, content={"detail": str(exc)[:2000]})
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/acqui"):
+            return JSONResponse(status_code=422, content={"detail": [
+                {"loc": error["loc"], "msg": error["msg"], "type": error["type"]} for error in exc.errors()
+            ]})
+        return await request_validation_exception_handler(request, exc)
 
     @app.exception_handler(OSError)
     def filesystem(_request: Request, exc: OSError):
@@ -327,8 +367,23 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
                                           overrides=overrides, inspection_warnings=report.warnings, season_policies=season_policies)
         return WorkspaceSelection(preview=selected, rules=rules)
 
+    def scoped_inspection(report: Inspection, *, single: bool, reference: EpisodeKey | None) -> Inspection:
+        if not single or report.session.kind != SessionKind.SERIES:
+            return report
+        if reference is None:
+            raise StoreError("choose an episode for Single Mux")
+        group = report.matches.group(reference)
+        retained_issues = tuple(issue for issue in report.matches.issues if issue.episode == reference)
+        paths = {asset.source.path for asset in group.assets}
+        paths.update(issue.source_path for issue in retained_issues if issue.source_path is not None)
+        sources = tuple(source for source in report.session.sources if source.path in paths)
+        return Inspection(session=report.session.model_copy(update={"sources": sources}),
+                          matches=report.matches.model_copy(update={"groups": (group,), "issues": retained_issues}),
+                          warnings=tuple(warning for warning in report.warnings if warning.path in paths))
+
     def workspace_selection(request: WorkspaceSelectionRequest) -> tuple[Inspection, WorkspaceSelection]:
         report = check_inspection(store().get_inspection(request.inspection_id))
+        report = scoped_inspection(report, single=request.single, reference=request.reference)
         result = current_selection(report, reference=request.reference, choices=request.choices,
                                    overrides=request.overrides, season_policies=request.season_policies)
         return report, result
@@ -394,34 +449,62 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
             raise StoreError("Choose an existing directory for acquisition staging.")
         return workspace
 
+    def archive_password(value: SecretStr | None) -> str | None:
+        password = value.get_secret_value() if value is not None else None
+        if password is not None and (not password or len(password) > 256 or any(c in password for c in "\x00\r\n")):
+            raise StoreError("Archive passwords must be one line, up to 256 characters.")
+        return password
+
+    def archive_spec(request: ArchiveRequest) -> tuple[ArchiveJobSpec, str | None]:
+        paths = tuple(guard().path(path) for path in (request.path, *request.volumes))
+        validate_archive_volumes(paths)
+        if any(not path.is_file() for path in paths):
+            raise StoreError("Choose existing archive files.")
+        password = archive_password(request.password)
+        primary, *volumes = [SourceSnapshot.from_path(path) for path in paths]
+        return (ArchiveJobSpec(kind="archive", workspace=acquisition_workspace(request.workspace),
+                archive=primary, volumes=tuple(volumes), password_required=password is not None,
+                backend=request.backend, limits=request.limits), password)
+
+    def url_spec(request: BackgroundURLRequest) -> tuple[URLJobSpec, str | None]:
+        if not settings.allow_network or not request.allow_network:
+            raise StoreError("network acquisition disabled or not explicitly authorized")
+        password = archive_password(request.password)
+        if request.extract:
+            validate_archive_volumes(tuple(Path(name) for name in (request.filename, *(part.filename for part in request.parts))))
+        elif password is not None:
+            raise StoreError("Select extraction before supplying an archive password.")
+        spec = URLJobSpec(kind="url", **request.model_dump(exclude={"workspace", "password"}),
+                          workspace=acquisition_workspace(request.workspace), password_required=password is not None)
+        return spec, password
+
     @app.post("/api/acquire/archive", dependencies=auth)
     def archive(request: ArchiveRequest):
-        return acquire_archive(guard().path(request.path), workspace=acquisition_workspace(request.workspace),
-                               backend=request.backend, limits=request.limits)
+        spec, password = archive_spec(request)
+        return acquire_archive(spec.archive.path, workspace=spec.workspace, backend=spec.backend, limits=spec.limits,
+                               volumes=tuple(item.path for item in spec.volumes), password=password)
 
     @app.post("/api/acquire/url", dependencies=auth)
     def download(request: URLRequest):
         if not settings.allow_network or not request.allow_network:
             raise StoreError("network acquisition disabled or not explicitly authorized")
         return acquire_url(request.url, filename=request.filename, workspace=acquisition_workspace(request.workspace),
-                           backend=request.backend, limits=request.limits, allow_network=True)
+                           backend=request.backend, limits=request.limits, allow_network=True, options=request.options)
 
     @app.post("/api/acquisition-jobs/archive", dependencies=auth, status_code=202)
     def enqueue_archive(request: ArchiveRequest) -> AcquisitionJob:
-        path = guard().path(request.path)
-        if not path.is_file() or path.suffix.lower() not in ARCHIVE_EXTENSIONS:
-            raise StoreError("Choose an existing archive in a supported format.")
-        return store().enqueue_acquisition(ArchiveJobSpec(kind="archive", workspace=acquisition_workspace(request.workspace),
-            archive=SourceSnapshot.from_path(path), backend=request.backend, limits=request.limits))
+        return app.state.scheduler.enqueue_acquisitions((archive_spec(request),))[0]
 
     @app.post("/api/acquisition-jobs/url", dependencies=auth, status_code=202)
     def enqueue_url(request: BackgroundURLRequest) -> AcquisitionJob:
-        if not settings.allow_network or not request.allow_network:
-            raise StoreError("network acquisition disabled or not explicitly authorized")
-        if request.extract and Path(request.filename).suffix.lower() not in ARCHIVE_EXTENSIONS:
-            raise StoreError("Use a supported archive filename when extracting after download.")
-        return store().enqueue_acquisition(URLJobSpec(kind="url", **request.model_dump(exclude={"workspace"}),
-                                                      workspace=acquisition_workspace(request.workspace)))
+        return app.state.scheduler.enqueue_acquisitions((url_spec(request),))[0]
+
+    @app.post("/api/acquisition-jobs/batch", dependencies=auth, status_code=202)
+    def enqueue_acquisition_batch(request: BatchAcquisitionRequest) -> tuple[AcquisitionJob, ...]:
+        if not 1 <= len(request.archives) + len(request.downloads) <= 30:
+            raise StoreError("Choose between one and 30 acquisition jobs.")
+        entries = tuple(archive_spec(item) for item in request.archives) + tuple(url_spec(item) for item in request.downloads)
+        return app.state.scheduler.enqueue_acquisitions(entries)
 
     @app.get("/api/acquisition-jobs", dependencies=auth)
     def acquisition_jobs() -> tuple[AcquisitionJob, ...]:
@@ -437,6 +520,13 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     def cancel_acquisition(identifier: UUID) -> AcquisitionJob:
         acquisition_job(identifier)
         return app.state.scheduler.cancel_acquisition(identifier)
+
+    @app.post("/api/acquisition-jobs/{identifier}/remove", dependencies=auth)
+    def remove_acquisition(identifier: UUID):
+        job = acquisition_job(identifier)
+        if job.state not in FINISHED_STATES:
+            raise StoreError("Cancel the acquisition before removing it.")
+        return {"removed": bool(store().clear_history((), (identifier,)))}
 
     @app.get("/api/sessions", dependencies=auth)
     def sessions():
@@ -501,9 +591,11 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
             raise StoreError("draft source inventory changed; inspect sources again")
         if settings.template_id is not None:
             template = check_template(store().get_template(settings.template_id).template)
+            report = scoped_inspection(report, single=settings.single, reference=template.reference_episode)
             selected = preview_selection(report.matches, template, settings.overrides, inspection_warnings=report.warnings,
                                          season_policies=settings.season_policies)
         else:
+            report = scoped_inspection(report, single=settings.single, reference=settings.reference)
             selected = current_selection(report, reference=settings.reference, choices=settings.choices,
                                          overrides=settings.overrides, season_policies=settings.season_policies).preview
         plan = materialize_plan(report, selected, output_dir=settings.destination, metadata=settings.metadata,
@@ -571,9 +663,30 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
         report = check_inspection(store().get_inspection(request.session_id))
         return tvmaze_metadata(request.show_id, tuple(g.episode for g in report.matches.groups if g.episode), allow_network=True)
 
+    @app.post("/api/metadata/resolve-files", dependencies=auth)
+    def metadata_resolve_files(request: MetadataFileLookup):
+        if not settings.allow_tvmaze or not request.allow_network:
+            raise StoreError("TVmaze is disabled or the request lacks lookup consent")
+        episodes = {episode.sort_key: episode for episode in request.episodes}
+        return tvmaze_metadata(request.show_id, tuple(episodes.values()), allow_network=True)
+
     @app.post("/api/metadata/apply-tvmaze", dependencies=auth)
     def apply_tvmaze(request: TVmazeApplyRequest) -> MetadataBundle:
         return apply_tvmaze_metadata(request.current, request.retrieved, request.options)
+
+    @app.post("/api/metadata/inspect-files", dependencies=auth)
+    def inspect_metadata_files(request: MetadataInspectionRequest) -> MetadataInventory:
+        return inspect_metadata(tuple(guard().path(path) for path in request.paths), recursive=request.recursive)
+
+    @app.post("/api/metadata/edit-plan", dependencies=auth)
+    def metadata_plan(request: MetadataPlanRequest) -> StoredPlan:
+        root_guard = guard()
+        destination = root_guard.path(request.destination)
+        for change in request.changes:
+            root_guard.path(change.source.path)
+        plan = prepare_metadata_plan(request.changes, destination)
+        root_guard.plan(plan)
+        return store().save_plan(plan)
 
     @app.get("/api/plans", dependencies=auth)
     def plans():
@@ -611,6 +724,13 @@ def create_app(settings: Settings | None = None, *, worker_executor=None) -> Fas
     @app.get("/api/jobs", dependencies=auth)
     def jobs():
         return tuple(j for j in store().jobs() if visible(j.output_path, guard().path))
+
+    @app.post("/api/history/clear", dependencies=auth)
+    def clear_history():
+        return {"cleared": store().clear_history(
+            tuple(item.id for item in jobs() if item.state in FINISHED_STATES),
+            tuple(item.id for item in acquisition_jobs() if item.state in FINISHED_STATES),
+        )}
 
     @app.get("/api/queue/events", dependencies=auth)
     async def queue_events():

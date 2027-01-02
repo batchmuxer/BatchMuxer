@@ -61,7 +61,7 @@ uv run batchmuxer-server --daemon</code></pre>
             <tr><th scope="row"><code>BATCHMUXER_DATA_DIR</code></th><td>Directory for SQLite state, access credentials, and job artifacts. Keep this separate from media roots.</td></tr>
             <tr><th scope="row"><code>BATCHMUXER_TOKEN</code></th><td>Private access token. Required for a source-run service. Packaged launches can generate and store a token in their state directory.</td></tr>
             <tr><th scope="row"><code>BATCHMUXER_WORKERS</code></th><td>Number of job workers. Defaults to <code>1</code>.</td></tr>
-            <tr><th scope="row"><code>BATCHMUXER_ALLOW_NETWORK</code></th><td>Set to <code>1</code> to enable direct URL acquisition. Each download also requires explicit authorization in its request.</td></tr>
+            <tr><th scope="row"><code>BATCHMUXER_ALLOW_NETWORK</code></th><td>Direct URL acquisition is enabled by default. Use <code>0</code> to disable it. Each download requires explicit authorization.</td></tr>
             <tr><th scope="row"><code>BATCHMUXER_ALLOW_TVMAZE</code></th><td>Set to <code>0</code> to disable lookup. Lookup is enabled by default and runs when requested.</td></tr>
             <tr><th scope="row"><code>BATCHMUXER_FRONTEND</code></th><td>Override the static asset directory for a source-run FastAPI service. Point it to a built frontend.</td></tr>
           </tbody>

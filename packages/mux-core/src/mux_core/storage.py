@@ -25,6 +25,7 @@ from .planning import approve_plan, plan_digest, require_approved_plan
 from .selection import SelectionTemplate
 
 JobState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+FINISHED_STATES = ("succeeded", "failed", "cancelled")
 
 
 def _now() -> str:
@@ -89,6 +90,8 @@ class JobRow(Base):
     updated_at: Mapped[str] = mapped_column(String(40))
     result: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
+    history_cleared: Mapped[bool] = mapped_column(Boolean, default=False)
+    operation: Mapped[str] = mapped_column(String(20), default="mux")
 
 
 class AcquisitionRow(Base):
@@ -101,6 +104,7 @@ class AcquisitionRow(Base):
     stage: Mapped[str] = mapped_column(String(20))
     completed_bytes: Mapped[int] = mapped_column(BigInteger)
     total_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    bytes_per_second: Mapped[int | None] = mapped_column(BigInteger)
     specification: Mapped[str | None] = mapped_column(Text)
     result: Mapped[str | None] = mapped_column(Text)
     download: Mapped[str | None] = mapped_column(Text)
@@ -108,6 +112,7 @@ class AcquisitionRow(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String(40))
     updated_at: Mapped[str] = mapped_column(String(40))
+    history_cleared: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class StoredTemplate(Contract):
@@ -137,6 +142,7 @@ class JobRecord(Contract):
     updated_at: datetime
     result: JobResult | None = None
     error: str | None = None
+    operation: Literal["mux", "extract", "metadata"] = "mux"
 
 
 def _plan(row: PlanRow) -> StoredPlan:
@@ -173,7 +179,8 @@ def _job(row: JobRow) -> JobRecord:
     return JobRecord(id=row.id, plan_id=row.plan_id, output_job_id=row.output_job_id, output_path=row.output_path,
                      state=row.state, stage=row.stage, progress=row.progress, message=row.message,
                      cancel_requested=row.cancel_requested, created_at=row.created_at, updated_at=row.updated_at,
-                     result=JobResult.model_validate_json(row.result) if row.result else None, error=row.error)
+                     result=JobResult.model_validate_json(row.result) if row.result else None, error=row.error,
+                     operation=row.operation)
 
 
 def _acquisition(row: AcquisitionRow | None) -> AcquisitionJob:
@@ -181,6 +188,7 @@ def _acquisition(row: AcquisitionRow | None) -> AcquisitionJob:
         raise StoreError("acquisition job not found")
     return AcquisitionJob(id=row.id, kind=row.kind, label=row.label, workspace=row.workspace, state=row.state,
                           stage=row.stage, completed_bytes=row.completed_bytes, total_bytes=row.total_bytes,
+                          bytes_per_second=row.bytes_per_second,
                           created_at=row.created_at, updated_at=row.updated_at, cancel_requested=row.cancel_requested,
                           error=row.error, result=AcquisitionResult.model_validate_json(row.result) if row.result else None,
                           download=AcquisitionResult.model_validate_json(row.download) if row.download else None)
@@ -380,9 +388,11 @@ class Store:
             timestamp = _now()
             records = []
             for job in stored.plan.jobs:
+                operation = "metadata" if job.metadata_edit else "extract" if job.extract else "mux"
                 r = JobRow(id=str(uuid4()), plan_id=str(identifier), output_job_id=str(job.id), output_path=str(job.output_path),
                            state="queued", stage="queued", progress=0, message="Waiting for worker",
-                           cancel_requested=False, created_at=timestamp, updated_at=timestamp, result=None, error=None)
+                           cancel_requested=False, created_at=timestamp, updated_at=timestamp, result=None, error=None,
+                           operation=operation)
                 db.add(r)
                 records.append(_job(r))
             try:
@@ -393,7 +403,19 @@ class Store:
 
     def jobs(self) -> tuple[JobRecord, ...]:
         with self.sessions() as db:
-            return tuple(_job(r) for r in db.scalars(select(JobRow).order_by(JobRow.created_at.desc(), JobRow.id)))
+            rows = select(JobRow).where(JobRow.history_cleared.is_(False)).order_by(JobRow.created_at.desc(), JobRow.id)
+            return tuple(_job(r) for r in db.scalars(rows))
+
+    def clear_history(self, jobs: tuple[UUID, ...], acquisitions: tuple[UUID, ...]) -> int:
+        cleared = 0
+        with self.sessions.begin() as db:
+            for model, identifiers in ((JobRow, jobs), (AcquisitionRow, acquisitions)):
+                for start in range(0, len(identifiers), 500):
+                    batch = [str(identifier) for identifier in identifiers[start:start + 500]]
+                    result = db.execute(update(model).where(model.id.in_(batch), model.history_cleared.is_(False),
+                                       model.state.in_(FINISHED_STATES)).values(history_cleared=True))
+                    cleared += result.rowcount
+        return cleared
 
     def get_job(self, identifier: UUID) -> JobRecord:
         with self.sessions() as db:
@@ -459,20 +481,28 @@ class Store:
             return result.rowcount
 
     def enqueue_acquisition(self, specification: AcquisitionSpec) -> AcquisitionJob:
-        specification = ACQUISITION_SPEC.validate_json(ACQUISITION_SPEC.dump_json(specification))
-        label = specification.archive.path.name if isinstance(specification, ArchiveJobSpec) else specification.filename
+        job, = self.enqueue_acquisitions((specification,))
+        return job
+
+    def enqueue_acquisitions(self, specifications: tuple[AcquisitionSpec, ...]) -> tuple[AcquisitionJob, ...]:
+        jobs = []
         with self.sessions.begin() as db:
-            timestamp = _now()
-            row = AcquisitionRow(id=str(uuid4()), kind=specification.kind, label=label, workspace=str(specification.workspace),
-                                 state="queued", stage="queued", completed_bytes=0, total_bytes=None,
-                                 specification=specification.model_dump_json(), cancel_requested=False,
-                                 created_at=timestamp, updated_at=timestamp, result=None, download=None, error=None)
-            db.add(row)
-            return _acquisition(row)
+            for item in specifications:
+                specification = ACQUISITION_SPEC.validate_json(ACQUISITION_SPEC.dump_json(item))
+                label = specification.archive.path.name if isinstance(specification, ArchiveJobSpec) else specification.filename
+                timestamp = _now()
+                row = AcquisitionRow(id=str(uuid4()), kind=specification.kind, label=label, workspace=str(specification.workspace),
+                                     state="queued", stage="queued", completed_bytes=0, total_bytes=None,
+                                     specification=specification.model_dump_json(), cancel_requested=False,
+                                     created_at=timestamp, updated_at=timestamp, result=None, download=None, error=None)
+                db.add(row)
+                jobs.append(_acquisition(row))
+        return tuple(jobs)
 
     def acquisitions(self) -> tuple[AcquisitionJob, ...]:
         with self.sessions() as db:
-            rows = db.scalars(select(AcquisitionRow).order_by(AcquisitionRow.created_at.desc(), AcquisitionRow.id)).all()
+            rows = db.scalars(select(AcquisitionRow).where(AcquisitionRow.history_cleared.is_(False))
+                              .order_by(AcquisitionRow.created_at.desc(), AcquisitionRow.id)).all()
             return tuple(_acquisition(row) for row in rows)
 
     def get_acquisition(self, identifier: UUID) -> AcquisitionJob:
@@ -491,10 +521,11 @@ class Store:
             row.state, row.stage, row.updated_at = "running", "starting", _now()
             return _acquisition(row), ACQUISITION_SPEC.validate_json(row.specification)
 
-    def progress_acquisition(self, identifier: UUID, stage: str, count: int, total: int | None) -> None:
+    def progress_acquisition(self, identifier: UUID, stage: str, count: int, total: int | None,
+                             speed: int | None = None) -> None:
         with self.sessions.begin() as db:
             db.execute(update(AcquisitionRow).where(AcquisitionRow.id == str(identifier), AcquisitionRow.state == "running")
-                       .values(stage=stage, completed_bytes=count, total_bytes=total, updated_at=_now()))
+                       .values(stage=stage, completed_bytes=count, total_bytes=total, bytes_per_second=speed, updated_at=_now()))
 
     def finish_acquisition(self, identifier: UUID, state: Literal["succeeded", "failed", "cancelled"], *,
                            result: AcquisitionResult | None = None, download: AcquisitionResult | None = None,
@@ -504,6 +535,7 @@ class Store:
             if row is None or row.state != "running":
                 raise StoreError("acquisition job is not running")
             row.state, row.stage, row.updated_at = state, state, _now()
+            row.bytes_per_second = None
             row.specification = None
             row.result = result.model_dump_json() if result else None
             row.download = download.model_dump_json() if download else None
@@ -527,5 +559,5 @@ class Store:
     def recover_acquisitions(self) -> None:
         with self.sessions.begin() as db:
             db.execute(update(AcquisitionRow).where(AcquisitionRow.state == "running")
-                       .values(state="failed", stage="failed", specification=None, updated_at=_now(),
+                       .values(state="failed", stage="failed", specification=None, bytes_per_second=None, updated_at=_now(),
                                error="Acquisition interrupted by service restart; inspect staging separately"))

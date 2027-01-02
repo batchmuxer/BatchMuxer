@@ -56,7 +56,7 @@
             <tr><th scope="row"><code>{track_title}</code>, <code>{track_language}</code>, <code>{track_codec}</code></th><td>Context for naming a selected track.</td></tr>
           </tbody>
         </table></div>
-        <p>Use the token picker for the active field. Check every resulting name in the preview. Path validation sanitizes filename components and checks for collisions and conflicting destinations. If a collision appears, change the filename or destination and review again.</p>
+        <p>Use the <strong>{ }</strong> button beside the filename or directory field to insert a token at the cursor. Check every resulting name in the preview. Path validation sanitizes filename components and checks for collisions and conflicting destinations. If a collision appears, change the filename or destination and review again.</p>
       </section>
       <section id="approval">
         <h2>Review, approve, and enqueue</h2>
@@ -69,6 +69,7 @@
       <section id="queue">
         <h2>Monitor jobs</h2>
         <p>Open <strong>Queue</strong> to see acquisition and muxing stages, progress, job state, warnings, output paths, and logs. Cancel queued or running work from the corresponding entry. For a failed item, inspect its log, address the issue, and review the updated batch before submitting it again.</p>
+        <p><strong>History</strong> lists completed muxes, extractions, metadata edits, and acquisitions. Use <strong>Clear history</strong> and confirm to remove completed entries from view. Active jobs, outputs, and staged media are kept.</p>
         <p>Keep the foreground application open while it processes jobs, or start the service in <a href="deployment.html#process-mode">daemon mode</a>. Use <strong>File → Export settings</strong> or <kbd>Ctrl</kbd>+<kbd>S</kbd> to save editable choices. Use <strong>Import settings</strong> or <kbd>Ctrl</kbd>+<kbd>O</kbd> to restore selections and review the sources again.</p>
       </section>
     </main>

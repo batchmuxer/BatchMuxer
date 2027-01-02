@@ -13,7 +13,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             response = await client.get("/health")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "version": "1.0.0", "phase": "mvp"})
+        self.assertEqual(response.json(), {"status": "ok", "version": "1.1.0", "phase": "mvp"})
 
     async def test_no_execution_route(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
@@ -32,7 +32,7 @@ class CLITests(unittest.TestCase):
     def test_version(self):
         result = self.invoke(["version"])
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(result.output.strip(), "1.0.0")
+        self.assertEqual(result.output.strip(), "1.1.0")
 
     def test_scan(self):
         with tempfile.TemporaryDirectory() as root:

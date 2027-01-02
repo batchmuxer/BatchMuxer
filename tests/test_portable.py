@@ -130,7 +130,7 @@ def test_daemon_returns_after_readiness_and_keeps_serving(tmp_path, monkeypatch)
         assert os.getsid(pid) == pid
         opener = build_opener(ProxyHandler({}))
         with opener.open(f"http://127.0.0.1:{port}/health", timeout=5) as response:
-            assert json.load(response)["version"] == "1.0.0"
+            assert json.load(response)["version"] == "1.1.0"
     finally:
         os.kill(pid, signal.SIGTERM)
         os.waitpid(pid, 0)

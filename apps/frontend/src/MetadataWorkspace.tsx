@@ -1,16 +1,16 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import type { Api } from './api';
 import type { Asset, Episode, Inspection, Metadata, Tag } from './types';
 import { MatroskaMetadata } from './MatroskaMetadata';
-import { FormatTokens, insertToken } from './FormatTokens';
+import { FormatField } from './FormatTokens';
 import { basename, episodeLabel } from './types';
 
-const tvmazeTags = {
+export const tvmazeTags = {
   EPISODE_TITLE: 'Episode title', PART_NUMBER: 'Episode number', SEASON_NUMBER: 'Season number',
   SERIES_TITLE: 'Series title', DATE_RELEASED: 'Air date', SUMMARY: 'Description',
   TVMAZE_ID: 'TVmaze episode ID', TVMAZE_SERIES_ID: 'TVmaze series ID', RATING: 'Rating (0–10)',
 };
-type TVmazeTag = keyof typeof tvmazeTags;
+export type TVmazeTag = keyof typeof tvmazeTags;
 const referenceFields = { title: 'Episode name', synopsis: 'Description', rating: 'Rating', airdate: 'Release date' };
 type ReferenceField = keyof typeof referenceFields;
 type SortKey = 'episode' | ReferenceField;
@@ -34,7 +34,6 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
   onMetadata: (metadata: Metadata) => void;
 }) {
   const [bulk, setBulk] = useState('');
-  const referenceFormat = useRef<HTMLInputElement>(null);
   const [separator, setSeparator] = useState('');
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState(title);
@@ -288,14 +287,10 @@ export function MetadataWorkspace({ api, inspection, metadata, title, year, netw
         </div>}
       </details>
       <div className="form">
-        <label className="field">Reference title format
-          <input ref={referenceFormat} maxLength={500} value={current.reference_title_format ?? ''}
-            placeholder="{episode_label} — {episode_title}"
-            onChange={event => onMetadata({ ...current, reference_title_format: event.target.value || null })} />
-        </label>
+        <FormatField label="Reference title format" series maxLength={500}
+          value={current.reference_title_format ?? ''} placeholder="{episode_label} — {episode_title}"
+          onChange={value => onMetadata({ ...current, reference_title_format: value || null })} />
         <small>Uses the original reference title for {'{episode_title}'} in this field. Other formats then receive the formatted title.</small>
-        <FormatTokens series onInsert={token => insertToken(current.reference_title_format ?? '', token, referenceFormat.current,
-          value => onMetadata({ ...current, reference_title_format: value }))} />
         <label className="field">Bulk reference titles <code>{'{episode_title}'}</code>
           <textarea aria-label="Bulk reference titles" rows={3} value={bulk} onChange={event => setBulk(event.target.value)} />
         </label>

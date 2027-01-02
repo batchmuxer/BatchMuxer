@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Api } from './api';
 import type { Episode, OutputNaming, Tag } from './types';
 import { episodeLabel } from './types';
-import { FormatTokens, insertToken } from './FormatTokens';
+import { FormatField } from './FormatTokens';
 
 type OutputRow = { episode: Episode | null; title: string | null; path: string; tags?: Tag[]; issues: string[] };
 
@@ -19,9 +19,6 @@ export function OutputWorkspace({ api, request, series, pattern, naming, busy, o
   onMetadata: () => void;
   children: React.ReactNode;
 }) {
-  const fileInput = useRef<HTMLInputElement>(null);
-  const directoryInput = useRef<HTMLInputElement>(null);
-  const [formatField, setFormatField] = useState<'filename' | 'directory'>('filename');
   const [preview, setPreview] = useState<{ request: string; rows: OutputRow[]; error?: string } | null>(null);
   useEffect(() => {
     if (!request) return;
@@ -69,30 +66,19 @@ export function OutputWorkspace({ api, request, series, pattern, naming, busy, o
             <button type="button" onClick={() => onChange(pattern, { ...naming, directory_pattern: null })}>Flat layout</button>
             {series && <button type="button" onClick={() => onChange(pattern, { ...naming, directory_pattern: '{series}/Season {season_number:02}' })}>Show and season folders</button>}
           </div>
-          <label className="field">Filename format
-            <input ref={fileInput} onFocus={() => setFormatField('filename')} value={pattern} onChange={event => onChange(event.target.value, naming)}
-              placeholder={series ? '{series} - {episode_label}' : '{title}{year_suffix}'} />
-          </label>
+          <FormatField label="Filename format" series={series} value={pattern}
+            onChange={value => onChange(value, naming)}
+            placeholder={series ? '{series} - {episode_label}' : '{title}{year_suffix}'} />
           <div className="columns">
-            <label className="field">Directory format
-              <input ref={directoryInput} onFocus={() => setFormatField('directory')} aria-label="Directory format" value={naming.directory_pattern ?? ''} onChange={event => onChange(pattern, { ...naming, directory_pattern: event.target.value || null })}
-                placeholder={series ? '{series}/Season {season_number:02}' : '{title}'} />
-            </label>
+            <FormatField label="Directory format" series={series} value={naming.directory_pattern ?? ''}
+              onChange={value => onChange(pattern, { ...naming, directory_pattern: value || null })}
+              placeholder={series ? '{series}/Season {season_number:02}' : '{title}'} />
             <label className="field">Title separator
               <select value={naming.separator ?? ''} onChange={event => onChange(pattern, { ...naming, separator: (event.target.value || null) as OutputNaming['separator'] })}>
                 <option value="">Preserve spaces</option><option value=".">Period</option><option value="_">Underscore</option>
                 <option value="-">Hyphen</option><option value=" ">Single space</option>
               </select>
             </label>
-          </div>
-          <div className="format-control">
-            <small>Insert into {formatField === 'filename' ? 'filename' : 'directory'} format</small>
-            <FormatTokens series={series} onInsert={token => {
-              if (formatField === 'directory')
-                insertToken(naming.directory_pattern ?? '', token, directoryInput.current, directory_pattern =>
-                  onChange(pattern, { ...naming, directory_pattern }));
-              else insertToken(pattern, token, fileInput.current, value => onChange(value, naming));
-            }} />
           </div>
           {naming.mode !== 'standalone' && children}
         </div>

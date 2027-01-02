@@ -39,20 +39,23 @@
       <section id="input">
         <h2>Add and inspect sources</h2>
         <ol>
-          <li>Open <strong>Input</strong>, select <strong>Movie</strong> for a single group or <strong>Series</strong> for episode groups, and set the batch title and source label.</li>
+          <li>Open <strong>Input</strong> and choose <strong>Mux</strong> or <strong>Edit Metadata</strong>. Select <strong>Movie</strong> or <strong>Series</strong> and choose the scope.</li>
           <li>Use <strong>Add files…</strong> or <strong>Add folder…</strong> in Desktop. In WebUI, browse authorized server directories or enter one server-side path per line. Enable <strong>Scan subdirectories</strong> for nested media.</li>
           <li>Choose <strong>Inspect &amp; match</strong> to scan supported files, probe tracks, and show grouping issues. Reinspect after changing sources or match options.</li>
         </ol>
         <p>Source paths can include the main video, alternate video versions, separately supplied audio, and subtitles. Desktop grants access through native pickers. Browser paths belong to the machine running the service. Settings import stores the paths and choices, so the original source locations must still be accessible.</p>
+        <p><strong>Single Mux</strong> assembles a movie or one selected episode. To mux one episode from a folder, choose <strong>Series</strong> and <strong>Single Mux</strong>, inspect the folder, then click the episode in <strong>Tracks</strong>. <strong>Batch Mux</strong> applies a reference episode's settings across a series.</p>
+        <p>Use the <strong>+</strong> button in the job tab bar to prepare another movie, series, or metadata edit. Each tab keeps its own inputs, destination, and review. Enqueued work appears in the shared queue.</p>
       </section>
       <section id="acquisition">
         <h2>Stage archives and direct URLs</h2>
         <ol>
           <li>In <strong>Archives and URLs</strong>, choose a local archive or enter a direct URL. A direct URL suggests a destination filename from its path. <strong>Stage</strong> next to an archive in the source list opens the archive form.</li>
-          <li>Choose an existing writable staging directory. Enable network acquisition and select <strong>Authorize download</strong> for a URL. For an archive URL, choose <strong>Extract after download</strong>.</li>
+          <li>Choose an existing writable staging directory. Select <strong>Authorize download</strong> for a URL. For an archive URL, choose <strong>Extract after download</strong>.</li>
+          <li>Open <strong>Multiple files and advanced options</strong> to queue several sources, enter an archive password, or set Aria2 connections, attempts, speed limits, and timeouts. For a split archive, start with <code>.001</code> or <code>.part1.rar</code>, list all remaining volumes, and select <strong>Files are volumes of one archive</strong>.</li>
           <li>Watch the live progress bar in <strong>Acquisition tasks</strong> or <strong>Queue</strong>. Use <strong>Add staged sources</strong> to bring extracted media into the batch. If extraction fails after a successful download, select <strong>Retry extraction</strong> to reuse the downloaded file.</li>
         </ol>
-        <p>Aria2 handles downloads, and 7-Zip handles extraction. Compressed TAR packages are staged as their contained files. Acquisition jobs show byte totals when the tool can report them, along with errors for the failed stage. <a href="deployment.html#configuration">Network and path settings</a></p>
+        <p>Aria2 handles downloads, and 7-Zip handles extraction. Compressed TAR packages are staged as their contained files. Acquisition jobs show transfer speed and byte totals as they become available. <strong>Remove</strong> clears a finished acquisition entry while keeping staged media. Archive passwords stay in memory until a job starts. Enter the password again after a failed extraction or a service restart. <a href="deployment.html#configuration">Network and path settings</a></p>
       </section>
       <section id="matching">
         <h2>Match episodes and resolve alternatives</h2>

@@ -21,8 +21,8 @@ from pydantic import Field
 from .artifacts import write_new_json
 from .encoding import audio_command, copy_track_command
 from .errors import BatchMuxerError, ExecutionCancelled, ExecutionError
-from .models import Contract, MediaAsset, MuxPlan, OutputJob, PlanApproval, StreamKind, TrackAction, native_track_format
-from .muxing import AmbiguousTrackIdentity, MuxTrack, build_mux_command, identify, global_tag_values, read_tag_tree, translate_stream, verify_global_xml
+from .models import Contract, MediaAsset, MuxPlan, OutputJob, PlanApproval, SourceSnapshot, StreamKind, TrackAction, native_track_format
+from .muxing import AmbiguousTrackIdentity, Identification, MuxTrack, build_mux_command, identify, global_tag_values, read_tag_tree, translate_stream, verify_global_xml
 from .planning import require_approved_plan
 from .probing import probe
 from .validation import mismatched_tag, validate_output
@@ -118,10 +118,10 @@ def _process(args: list[str], log: Path, *, cancel: threading.Event, deadline: f
             return proc.returncode
 
 
-def _tags_xml(job: OutputJob, target: Path) -> Path | None:
+def _tags_xml(job: OutputJob, target: Path, *, existing: ET.Element | None = None) -> Path | None:
     if not job.tags and not job.global_tags_xml:
         return None
-    root = parse_tags(job.global_tags_xml) if job.global_tags_xml else ET.Element("Tags")
+    root = existing if existing is not None else (parse_tags(job.global_tags_xml) if job.global_tags_xml else ET.Element("Tags"))
     if job.tags:
         tag = ET.Element("Tag")
         root.insert(0, tag)
@@ -148,6 +148,101 @@ def _source_matches(approved: MediaAsset, probed: MediaAsset, version: int) -> b
         disposition = actual.disposition.model_copy(update=legacy)
         streams.append(actual.model_copy(update={"disposition": disposition}))
     return approved == probed.model_copy(update={"streams": tuple(streams)})
+
+
+def _edit_metadata(job: OutputJob, asset: MediaAsset, output: Path, *, mkvmerge: str,
+                   log: Path, cancel: threading.Event, deadline: float,
+                   progress: Callable[[str, int, str], None]) -> None:
+    edit = job.metadata_edit
+    assert edit is not None
+    executable = shutil.which("mkvpropedit")
+    extractor = shutil.which("mkvextract") if edit.tags_mode != "preserve" else None
+    if not executable or (edit.tags_mode != "preserve" and not extractor):
+        raise ExecutionError("MKVToolNix mkvpropedit and mkvextract are required for the selected metadata changes")
+
+    def inspect(path: Path) -> Identification:
+        return identify(path, executable=mkvmerge, timeout=min(30, _check(cancel, deadline)))
+
+    before = inspect(asset.source.path)
+    if before.container_type != "Matroska" or not {track.number for track in edit.tracks}.issubset(
+        track.properties.get("number") for track in before.tracks
+    ):
+        raise ExecutionError("the source must be Matroska and contain all edited tracks")
+    progress("copy_source", 5, "Copying source into the output workspace")
+    copied = 0
+    percent = 5
+    with asset.source.path.open("rb") as source, output.open("xb") as target:
+        while block := source.read(1024 * 1024):
+            _check(cancel, deadline)
+            copied += len(block)
+            if copied > asset.source.size:
+                raise ExecutionError("source size changed during metadata copy")
+            target.write(block)
+            updated = 5 + 70 * copied // max(1, asset.source.size)
+            if updated != percent:
+                progress("copy_source", updated, "Copying source into the output workspace")
+                percent = updated
+    if copied != asset.source.size or SourceSnapshot.from_path(asset.source.path) != asset.source:
+        raise ExecutionError("source changed during metadata copy")
+
+    args = [executable, str(output), "--normalize-language-ietf", "off"]
+    if job.title is not None:
+        args += ["--edit", "info", "--set", f"title={job.title}"] if job.title else ["--edit", "info", "--delete", "title"]
+    for track in edit.tracks:
+        args += ["--edit", f"track:@{track.number}"]
+        if track.name is not None:
+            args += ["--set", f"name={track.name}"] if track.name else ["--delete", "name"]
+        if track.language is not None:
+            args += ["--set", f"language-ietf={track.language}"]
+        for name, flag in (("default", track.default), ("forced", track.forced)):
+            if flag is not None:
+                args += ["--set", f"flag-{name}={int(flag)}"]
+    if edit.tags_mode != "preserve":
+        retained = None
+        if edit.tags_mode == "merge":
+            assert extractor is not None
+            original = read_tag_tree(output, executable=extractor, timeout=min(30, _check(cancel, deadline)))
+            retained = ET.Element("Tags")
+            edited_names = {tag.name for tag in job.tags}
+            for tag in original.findall("Tag"):
+                if any(target.tag.endswith("UID") and target.text != "0" for target in tag.findall("Targets/*")):
+                    continue
+                for item in tag.findall("Simple"):
+                    if item.findtext("Name") in edited_names:
+                        tag.remove(item)
+                if tag.findall("Simple"):
+                    retained.append(tag)
+        xml = _tags_xml(job, output.with_name("metadata-tags.xml"), existing=retained)
+        args += ["--tags", f"global:{xml or ''}"]
+    progress("edit_metadata", 80, "Applying metadata with MKVPropEdit")
+    _process(args, log, cancel=cancel, deadline=deadline)
+    progress("validate", 92, "Validating edited container and track metadata")
+    after = inspect(output)
+
+    def track_identity(info: Identification):
+        return [(t.id, t.kind, t.codec_id, t.properties.get("uid"), t.properties.get("number")) for t in info.tracks]
+
+    if track_identity(before) != track_identity(after) or before.attachments != after.attachments:
+        raise ExecutionError("metadata edit changed the track or attachment inventory")
+    if job.title is not None and (after.title or "") != job.title:
+        raise ExecutionError("container title did not match the approved value")
+    by_number = {track.properties.get("number"): track.properties for track in after.tracks}
+    for track in edit.tracks:
+        props = by_number[track.number]
+        if ((track.name is not None and (props.get("track_name") or "") != track.name)
+            or (track.language is not None and (props.get("language_ietf") or "").lower() != track.language.lower())
+            or (track.default is not None and props.get("default_track", True) != track.default)
+            or (track.forced is not None and props.get("forced_track", False) != track.forced)):
+            raise ExecutionError(f"edited metadata did not match the approved values for track {track.number}")
+    if extractor:
+        tree = read_tag_tree(output, executable=extractor, timeout=min(30, _check(cancel, deadline)))
+        actual = global_tag_values(tree, job.tags)
+        if edit.tags_mode == "merge":
+            assert xml is not None
+            verify_global_xml(ET.parse(xml).getroot(), tree)
+            actual = {tag.name: actual.get(tag.name) for tag in job.tags}
+        if actual != {tag.name: tag.value for tag in job.tags}:
+            raise ExecutionError("global tags did not match the approved values")
 
 
 def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
@@ -224,7 +319,12 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
             current = probe(path, timeout=min(30, _check(cancel, deadline)))
             if not _source_matches(assets[path], current, plan.schema_version):
                 raise ExecutionError(f"probed source differs from approved descriptors: {path.name}")
-        if job.extract:
+        if job.metadata_edit:
+            assert executable is not None
+            output = temp / "output.mkv"
+            _edit_metadata(job, assets[job.metadata_edit.source_path], output, mkvmerge=executable,
+                           log=log, cancel=cancel, deadline=deadline, progress=progress)
+        elif job.extract:
             assert encoder is not None
             choice = job.tracks[0]
             stream = next(s for s in assets[choice.source_path].streams if s.index == choice.stream_index)
@@ -292,37 +392,14 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
             exit_code = run_stage(args, "mux", 58, 90, "Assembling Matroska with MKVMerge", allowed=(0, 1))
             if exit_code == 1:
                 warning = "MKVMerge reported warnings; temporary output passed validation"
-        progress("validate", 92, "Validating temporary output")
+        if not job.metadata_edit:
+            progress("validate", 92, "Validating temporary output")
         if not output.is_file() or output.is_symlink():
             raise ExecutionError("muxer did not produce a regular output file")
-        result = probe(output, timeout=min(30, _check(cancel, deadline)))
-        title_tag = any(tag.name == "TITLE" for tag in job.tags)
-        global_tags = None
-        if title_tag or job.global_tags_xml or mismatched_tag(job.tags, dict(result.format_tags)) is not None:
-            extractor = shutil.which("mkvextract")
-            if extractor:
-                actual_xml = read_tag_tree(output, executable=extractor, timeout=min(30, _check(cancel, deadline)))
-                global_tags = global_tag_values(actual_xml, job.tags)
-                if job.global_tags_xml:
-                    verify_global_xml(parse_tags(job.global_tags_xml), actual_xml)
-            elif title_tag or job.global_tags_xml:
-                raise ExecutionError("mkvextract is required to verify the approved global tags")
-        verify_title = job.title is not None and (title_tag or (result.title or "") != job.title)
-        verify_enabled = any(choice.enabled is not None for choice in job.tracks)
-        if verify_title or verify_enabled:
-            assert executable is not None
-            info = identify(output, executable=executable, timeout=min(30, _check(cancel, deadline)))
-            if verify_title:
-                result = result.model_copy(update={"title": info.title})
-            if verify_enabled:
-                choices = [choice for choice in job.tracks if choice.kind != StreamKind.ATTACHMENT]
-                if len(info.tracks) != len(choices) or any(
-                    choice.enabled is not None and track.properties.get("enabled_track", True) != choice.enabled
-                    for choice, track in zip(choices, info.tracks, strict=True)
-                ):
-                    raise ExecutionError("output track enabled flag mismatch")
-        validate_output(plan, job, result, global_tags=global_tags)
-        size = result.source.size
+        if not job.metadata_edit:
+            size = _validate_mux_output(plan, job, output, executable, cancel, deadline)
+        else:
+            size = output.stat().st_size
         require_approved_plan(plan, approval, job_id=job_id)
         _check(cancel, deadline)
         progress("publish", 97, "Publishing without replacement")
@@ -346,3 +423,35 @@ def execute_job(plan: MuxPlan, approval: PlanApproval | None, job_id: UUID, *,
                        size_bytes=size if state == "succeeded" else None, warning=warning, error=error)
     write_new_json(artifacts / "result.json", report)
     return report
+
+
+def _validate_mux_output(plan: MuxPlan, job: OutputJob, output: Path, executable: str | None,
+                         cancel: threading.Event, deadline: float) -> int:
+    result = probe(output, timeout=min(30, _check(cancel, deadline)))
+    title_tag = any(tag.name == "TITLE" for tag in job.tags)
+    global_tags = None
+    if title_tag or job.global_tags_xml or mismatched_tag(job.tags, dict(result.format_tags)) is not None:
+        extractor = shutil.which("mkvextract")
+        if extractor:
+            actual_xml = read_tag_tree(output, executable=extractor, timeout=min(30, _check(cancel, deadline)))
+            global_tags = global_tag_values(actual_xml, job.tags)
+            if job.global_tags_xml:
+                verify_global_xml(parse_tags(job.global_tags_xml), actual_xml)
+        elif title_tag or job.global_tags_xml:
+            raise ExecutionError("mkvextract is required to verify the approved global tags")
+    verify_title = job.title is not None and (title_tag or (result.title or "") != job.title)
+    verify_enabled = any(choice.enabled is not None for choice in job.tracks)
+    if verify_title or verify_enabled:
+        assert executable is not None
+        info = identify(output, executable=executable, timeout=min(30, _check(cancel, deadline)))
+        if verify_title:
+            result = result.model_copy(update={"title": info.title})
+        if verify_enabled:
+            choices = [choice for choice in job.tracks if choice.kind != StreamKind.ATTACHMENT]
+            if len(info.tracks) != len(choices) or any(
+                choice.enabled is not None and track.properties.get("enabled_track", True) != choice.enabled
+                for choice, track in zip(choices, info.tracks, strict=True)
+            ):
+                raise ExecutionError("output track enabled flag mismatch")
+    validate_output(plan, job, result, global_tags=global_tags)
+    return result.source.size

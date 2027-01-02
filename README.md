@@ -9,13 +9,14 @@ BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It as
 ## Features
 
 - **Batch muxing and episode matching**
-  - Assemble movies or entire seasons with MKVMerge. Video stays stream-copy and source files stay intact.
+  - Use Single Mux for a movie or a selected episode, and Batch Mux for a series. Video stays stream-copy.
+  - Open separate job tabs to prepare several movies, episode batches, or metadata edits at the same time.
   - Match episodes by filename markers such as `S01E02` or `1x02`, or assign them manually.
   - Apply track settings from a reference episode, make per-episode overrides, and choose how to handle ambiguous matches by season.
 
 - **Sources and acquisition**
   - Add files, scan folders recursively, and inspect tracks and codecs with FFprobe.
-  - Stage local archives and direct URLs using Aria2 downloads and 7-Zip extraction. Follow both operations through live progress bars and keep completed downloads if extraction needs a retry.
+  - Queue multiple local archives or direct URLs. Aria2 reports live download speed, and 7-Zip handles split and password-protected archives. Finished acquisition entries can be removed while keeping staged files.
 
 - **Tracks, audio, and attachments**
   - Select tracks from any matched source, drag them into output order, and edit names, languages, flags, timing, and advanced Matroska options.
@@ -23,6 +24,7 @@ BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It as
   - Keep embedded attachments or add external fonts and files. Extract standalone audio or subtitles, or assemble track-only MKVs.
 
 - **TVmaze, metadata, and naming**
+  - Use MKVPropEdit to edit container titles, global tags, and track headers on Matroska copies. Apply selected TVmaze fields to an episode batch, with the option to retain other global tags.
   - Find a series by name or ID and fetch episode titles, descriptions, ratings, and release dates. Choose, rename, and reorder the tags to embed.
   - Edit reference titles individually or in bulk. Set container titles, episode tags, and global tags XML separately.
   - Use format tokens in names and metadata. Preview filenames and folder layouts, choose filename separators, and flag path collisions.
@@ -30,10 +32,12 @@ BatchMuxer is a local-first batch media multiplexer for Linux and Windows. It as
 - **Review and queue**
   - Review and approve the exact output plan before enqueueing. Changes require fresh approval.
   - Follow persistent jobs, view progress and logs, and cancel queued or running work. Import or export editable batch settings as JSON.
+  - Open History to review completed jobs or clear their entries while keeping media files.
 
 - **Desktop, WebUI, and automation**
   - Run Desktop or WebUI on Linux and Windows as a portable executable or installer. The same engine is available through the CLI, Python, FastAPI, and Docker.
   - Customize tab names, order, and width, along with interface and font sizes. Run in the foreground or start the service with `--daemon`.
+  - Choose Classic (Qt Fusion), Dark, or Light from the Theme menu. Classic is the default for a fresh workspace.
 
 ## Downloads
 
@@ -50,12 +54,14 @@ Supply **FFmpeg**, **FFprobe**, and **MKVToolNix** through `PATH` or the portabl
 
 ## First batch
 
-1. Open **Input**, choose **Movie** or **Series**, add source paths, and select **Inspect & match**.
+1. Open **Input**. Choose **Mux**, select **Movie** or **Series**, and choose **Single Mux** or **Batch Mux**. Add source paths and select **Inspect & match**.
 2. Check **Matching**. Open **Tracks**, select a reference episode for a series, and choose the tracks, attachments, and audio processing.
 3. Use **Metadata** for reference values and optional embedded tags. Set the destination and naming rules in **Output**.
 4. Select **Review outputs**, verify paths and track settings, then approve and enqueue. Open **Queue** to follow processing.
 
 Series names can use `{series} {episode_label} - {episode_title}`. Use **File → Export settings** to save the editable configuration. [Batch workflow](docs/workflow.html) · [Metadata and TVmaze](docs/metadata.html) · [Naming, approval, and queue](docs/output.html)
+
+For metadata edits on existing MKVs, choose **Edit Metadata**, select the file or files, and set a destination for the copies. Review the container title, global tags, and track header changes before enqueueing. [Metadata-only editing](docs/metadata.html#edit-existing)
 
 ## Documentation
 

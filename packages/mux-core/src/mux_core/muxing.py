@@ -29,6 +29,7 @@ class Identification:
     tracks: tuple[IdentifiedTrack, ...]
     attachments: tuple[dict[str, Any], ...]
     title: str | None = None
+    container_type: str | None = None
 
 
 _TYPES = {"video": StreamKind.VIDEO, "audio": StreamKind.AUDIO, "subtitles": StreamKind.SUBTITLE}
@@ -75,7 +76,7 @@ def identify(path: Path, *, executable: str, timeout: float = 30) -> Identificat
         title = raw["container"].get("properties", {}).get("title")
         if title is not None and not isinstance(title, str):
             raise ValueError("invalid Matroska container title")
-        return Identification(tuple(tracks), attachments, title)
+        return Identification(tuple(tracks), attachments, title, raw["container"].get("type"))
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise ExecutionError(f"invalid MKVMerge identification for {path.name}: {exc}") from exc
 
@@ -85,7 +86,8 @@ def read_tag_tree(path: Path, *, executable: str, timeout: float, include_tracks
     if not include_tracks:
         args.append("--no-track-tags")
     try:
-        return ET.fromstring(run_tool([*args, "-"], timeout=timeout))
+        document = run_tool([*args, "-"], timeout=timeout)
+        return ET.fromstring(document) if document.strip("\ufeff \r\n\t") else ET.Element("Tags")
     except ET.ParseError as exc:
         raise ExecutionError(f"invalid Matroska tag XML: {exc}") from exc
 

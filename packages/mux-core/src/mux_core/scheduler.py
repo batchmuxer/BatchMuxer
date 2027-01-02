@@ -33,6 +33,7 @@ class Scheduler:
         self.stop_event = threading.Event()
         self.active: dict[UUID, threading.Event] = {}
         self.active_acquisitions: dict[UUID, threading.Event] = {}
+        self.acquisition_passwords: dict[UUID, str] = {}
         self.lock = threading.Lock()
         self.threads: list[threading.Thread] = []
         self.service_lock = None
@@ -78,9 +79,10 @@ class Scheduler:
         monitor = threading.Thread(target=self._monitor, name="batchmuxer-cancellation", daemon=True)
         self.threads.append(monitor)
         monitor.start()
-        acquisition = threading.Thread(target=self._acquisition_worker, name="batchmuxer-acquisition", daemon=True)
-        self.threads.append(acquisition)
-        acquisition.start()
+        for index in range(max(2, self.workers)):
+            acquisition = threading.Thread(target=self._acquisition_worker, name=f"batchmuxer-acquisition-{index}", daemon=True)
+            self.threads.append(acquisition)
+            acquisition.start()
 
     def _monitor(self) -> None:
         while not self.stop_event.wait(0.2):
@@ -148,54 +150,78 @@ class Scheduler:
             event = threading.Event()
             with self.lock:
                 self.active_acquisitions[job.id] = event
+                password = self.acquisition_passwords.pop(job.id, None)
             try:
                 if self.stop_event.is_set() or self.store.get_acquisition(job.id).cancel_requested:
                     event.set()
-                self._run_acquisition(job, specification, event)
+                self._run_acquisition(job, specification, event, password=password)
             except Exception:
                 log.exception("Failed to record acquisition result")
             finally:
                 with self.lock:
                     self.active_acquisitions.pop(job.id, None)
 
-    def _run_acquisition(self, job: AcquisitionJob, specification: AcquisitionSpec, event: threading.Event) -> None:
+    def enqueue_acquisitions(self, entries: tuple[tuple[AcquisitionSpec, str | None], ...]) -> tuple[AcquisitionJob, ...]:
+        with self.lock:
+            jobs = self.store.enqueue_acquisitions(tuple(specification for specification, _ in entries))
+            self.acquisition_passwords.update({job.id: password for job, (_, password) in zip(jobs, entries, strict=True) if password})
+        return jobs
+
+    def _run_acquisition(self, job: AcquisitionJob, specification: AcquisitionSpec, event: threading.Event,
+                         *, password: str | None = None) -> None:
         download = None
         stage = "starting"
         last_update = 0.0
+        last_sample = time.monotonic()
+        last_count = 0
+        rate = None
 
         def start(next_stage: str) -> None:
-            nonlocal stage, last_update
+            nonlocal stage, last_update, last_sample, last_count, rate
             stage = next_stage
             last_update = 0.0
+            last_sample, last_count, rate = time.monotonic(), 0, None
             self.store.progress_acquisition(job.id, stage, 0, None)
 
         def progress(count: int, total: int | None) -> None:
-            nonlocal last_update
+            nonlocal last_update, last_sample, last_count, rate
             now = time.monotonic()
             if now - last_update >= 0.25:
-                self.store.progress_acquisition(job.id, stage, count, total)
+                elapsed = now - last_sample
+                if count < last_count or (count == last_count and elapsed >= 2.5):
+                    last_count, last_sample, rate = count, now, None
+                elif count > last_count and elapsed >= 0.25:
+                    rate = round((count - last_count) / elapsed)
+                    last_count, last_sample = count, now
+                self.store.progress_acquisition(job.id, stage, count, total, rate)
                 last_update = now
 
         try:
             if event.is_set():
                 raise AcquisitionCancelled("acquisition cancelled")
+            if specification.password_required and password is None:
+                raise StoreError("Requeue this archive and re-enter its password after a service restart.")
             if self.acquisition_guard:
                 self.acquisition_guard(specification)
             options = {"workspace": specification.workspace, "limits": specification.limits,
                        "cancel": event, "progress": progress}
             if isinstance(specification, ArchiveJobSpec):
-                if SourceSnapshot.from_path(specification.archive.path) != specification.archive:
+                if any(SourceSnapshot.from_path(item.path) != item for item in (specification.archive, *specification.volumes)):
                     raise StoreError("archive changed while queued")
                 start("extracting")
-                result = acquire_archive(specification.archive.path, backend=specification.backend, **options)
+                result = acquire_archive(specification.archive.path, backend=specification.backend, password=password,
+                                         volumes=tuple(item.path for item in specification.volumes), **options)
             else:
                 start("downloading")
                 result = acquire_url(specification.url, filename=specification.filename, backend=specification.backend,
-                                     allow_network=self.allow_acquisition_network and specification.allow_network, **options)
+                                     allow_network=self.allow_acquisition_network and specification.allow_network,
+                                     parts=specification.parts, options=specification.options, **options)
                 if specification.extract:
                     download = result
                     start("extracting")
-                    result = acquire_archive(download.files[0].path, **options)
+                    paths = {item.path.name: item.path for item in download.files}
+                    result = acquire_archive(paths[specification.filename], password=password,
+                                             volumes=tuple(paths[part.filename] for part in specification.parts), **options)
         except AcquisitionCancelled as exc:
             self.store.finish_acquisition(job.id, "cancelled", download=download, error=str(exc))
         except Exception as exc:
@@ -207,6 +233,8 @@ class Scheduler:
     def cancel_acquisition(self, identifier: UUID) -> AcquisitionJob:
         job = self.store.cancel_acquisition(identifier)
         with self.lock:
+            if job.state == "cancelled":
+                self.acquisition_passwords.pop(identifier, None)
             if identifier in self.active_acquisitions:
                 self.active_acquisitions[identifier].set()
         return job
@@ -221,6 +249,7 @@ class Scheduler:
         if any(thread.is_alive() for thread in self.threads):
             raise StoreError("worker shutdown timed out; keep scheduler lock until process exits")
         self.threads.clear()
+        self.acquisition_passwords.clear()
         if self.service_lock:
             self.service_lock.close()
             self.service_lock = None

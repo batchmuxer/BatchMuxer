@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MEDIA_EXECUTABLES = {"ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "aria2c", "7z", "7za", "7zz"}
+MEDIA_EXECUTABLES = {"ffmpeg", "ffprobe", "mkvmerge", "mkvextract", "mkvpropedit", "aria2c", "7z", "7za", "7zz"}
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -64,10 +64,11 @@ def check_server(runtime: Path, state: Path, media: Path, port: int, *, desktop:
     else:
         assert not (state / "desktop-key").exists(), "Standalone WebUI granted desktop privileges"
     config = json.loads(request(port, "/api/config", token))
+    assert config["version"] == (runtime / "VERSION").read_text(encoding="utf-8").strip()
     assert [Path(root).resolve(strict=True) for root in config["roots"]] == [media]
     assert json.loads(request(port, "/api/jobs", token)) == []
     tools = {tool["name"]: tool["executable"] for tool in json.loads(request(port, "/api/tools", token))}
-    for name in ("ffmpeg", "ffprobe", "mkvmerge", "aria2", "7zip"):
+    for name in ("ffmpeg", "ffprobe", "mkvmerge", "mkvpropedit", "aria2", "7zip"):
         executable = tools[name]
         if executable:
             assert not Path(executable).resolve(strict=True).is_relative_to(runtime), f"Bundled {name}: {executable}"

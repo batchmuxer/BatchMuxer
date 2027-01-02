@@ -55,12 +55,24 @@
       <section id="embedded">
         <h2>Matroska container titles and tags</h2>
         <ul>
-          <li>Set a batch container title or a separate title for an individual episode. Enable formatting when the field should expand tokens.</li>
+          <li>Set a batch container title or a separate title for an individual episode. Open <strong>{ }</strong> beside the title or tag value to enable formatting and insert tokens.</li>
           <li>Set, edit, override, or omit named Matroska tags. Check inherited values when editing an episode.</li>
           <li>Load or edit global Matroska tags XML when structured container tags are needed.</li>
           <li>Set track titles, track-level tags, and language in <a href="tracks.html">Tracks</a>. Container metadata and track metadata have separate controls.</li>
         </ul>
         <p>Verify which values appear in the Matroska output preview. Choose <a href="output.html#formatting">format tokens</a> for repeated names and values.</p>
+      </section>
+      <section id="edit-existing">
+        <h2>Edit the metadata of existing files</h2>
+        <ol>
+          <li>In <strong>Input</strong>, choose <strong>Edit Metadata</strong>. Select your media type and use <strong>Single file</strong> to choose one Matroska file or <strong>Multiple files</strong> to edit several.</li>
+          <li>Add files or scan a folder, then choose <strong>Inspect Matroska files</strong>. Select a row to see the container title and track headers for that file.</li>
+          <li>Set or clear the container title. Keep, replace, or remove global tags, and update track names, BCP 47 languages, and default or forced flags. Apply the same global tag settings to selected files when needed.</li>
+          <li>Choose a destination and review the exact metadata changes. Approve and enqueue to write the copies.</li>
+        </ol>
+        <p>MKVPropEdit edits a temporary copy of each selected file. BatchMuxer validates the result and publishes it under a new path. Encoded media, track order, and attachments are preserved. Global tag changes require MKVExtract for validation.</p>
+        <p>For a series, check the episode number beside each selected file. Open <strong>TVmaze batch metadata</strong> and search by title or enter a show ID. Review the matches, choose and rename the tags to update, and optionally set container titles. Applying the chosen tags updates those names while preserving other global tags. Review the final changes before queueing.</p>
+        <p><strong>Apply track header changes to selected files</strong> carries the current header edits to tracks with one matching type, codec, language, and name. Review any missing or ambiguous tracks individually.</p>
       </section>
     </main>
   </div>

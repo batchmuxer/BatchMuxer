@@ -1,6 +1,6 @@
 export type Kind = 'movie' | 'series';
 export function isArchivePath(path: string) {
-  return /\.(?:zip|7z|rar|tar|gz|bz2|xz|tgz|tbz2?|txz)$/i.test(path);
+  return /\.(?:zip|7z|rar|tar|gz|bz2|xz|tgz|tbz2?|txz|(?:zip|7z)\.\d{3,6})$/i.test(path);
 }
 export type StreamKind = 'video' | 'audio' | 'subtitle' | 'attachment' | 'data' | 'unknown';
 export type Episode = {season: number; episode: number};
@@ -53,9 +53,18 @@ export type SeasonPolicy = {
   excluded_paths?: string[];
 };
 export type Preview = {ready: boolean; selections: {episode: Episode|null; tracks: Choice[]; notes?: string[]; issues: Issue[]}[]; issues: Issue[]; match_issues: Issue[]; inspection_warnings: Issue[]};
-export type PlanJob = {id: string; output_path: string; title: string|null; tracks: Choice[]; extract?: boolean; selection_notes?: string[]; global_tags_xml?: string | null; tags: {name: string; value: string}[]; attachments: {name: string; mime_type: string; source: Snapshot; description: string|null}[]};
+export type MetadataTrackChange = { number: number; name?: string | null; language?: string | null; default?: boolean | null; forced?: boolean | null };
+export type MetadataTagMode = 'preserve' | 'merge' | 'replace' | 'remove';
+type MetadataSnapshot = Omit<Snapshot, 'mtime_ns'> & { mtime_ns: string };
+export type MetadataSource = { source: MetadataSnapshot; episode?: Episode | null; title: string | null; tracks: {
+  number: number; kind: StreamKind; codec: string; name: string | null; language: string | null; default: boolean; forced: boolean;
+}[] };
+export type FileMetadataChanges = {
+  source: MetadataSnapshot; filename: string; title: string | null; tags_mode: MetadataTagMode; tags: Tag[]; tracks: MetadataTrackChange[];
+};
+export type PlanJob = {id: string; output_path: string; title: string|null; tracks: Choice[]; extract?: boolean; selection_notes?: string[]; global_tags_xml?: string | null; tags: Tag[]; attachments: {name: string; mime_type: string; source: Snapshot; description: string|null}[]; metadata_edit?: {source_path: string; tags_mode: MetadataTagMode; tracks: MetadataTrackChange[]}};
 export type StoredPlan = {plan: {id: string; session_id: string; jobs: PlanJob[]; assets: Asset[]}; digest: string; approval: {approved_by: string; approved_at: string}|null; created_at: string};
-export type Job = {id: string; plan_id: string; output_job_id: string; output_path: string; state: 'queued'|'running'|'succeeded'|'failed'|'cancelled'; stage: string; progress: number; message: string; error: string|null; cancel_requested: boolean; updated_at: string; result: {size_bytes: number|null; artifact_dir: string; warning: string|null}|null};
+export type Job = {id: string; plan_id: string; output_job_id: string; output_path: string; state: 'queued'|'running'|'succeeded'|'failed'|'cancelled'; stage: string; progress: number; message: string; error: string|null; cancel_requested: boolean; updated_at: string; operation?: 'mux'|'extract'|'metadata'; result: {size_bytes: number|null; artifact_dir: string; warning: string|null}|null};
 export type Tool = {name: string; executable: string|null; available: boolean};
 export type Config = {roots: string[]; workers: number; allow_network: boolean; allow_tvmaze?: boolean; version?: string};
 export type Acquisition = {method: string; files: Snapshot[]; staging_path: string|null; warnings: Issue[]};
@@ -68,6 +77,7 @@ export type AcquisitionJob = {
   stage: string;
   completed_bytes: number;
   total_bytes: number | null;
+  bytes_per_second?: number | null;
   cancel_requested: boolean;
   result: Acquisition | null;
   download: Acquisition | null;
@@ -91,6 +101,7 @@ export type SourceGroup = {
 export type WorkspaceSettings = {
   name: string;
   kind: Kind;
+  single?: boolean;
   sources: SourceGroup[];
   reference: Episode | null;
   choices: Choice[];

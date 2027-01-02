@@ -289,16 +289,47 @@ class ExternalAttachment(Contract):
         return value
 
 
+class MetadataTrackEdit(Contract):
+    number: int = Field(gt=0)
+    name: str | None = Field(default=None, max_length=1000)
+    language: str | None = Field(default=None, pattern=r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,7}$")
+    default: bool | None = None
+    forced: bool | None = None
+
+    @model_validator(mode="after")
+    def has_changes(self) -> MetadataTrackEdit:
+        if all(value is None for property_name, value in self if property_name != "number"):
+            raise ValueError("choose at least one track property to edit")
+        if self.name and "\x00" in self.name:
+            raise ValueError("track name cannot contain NUL")
+        return self
+
+
+class MetadataEdit(Contract):
+    source_path: Path
+    tags_mode: Literal["preserve", "merge", "replace", "remove"] = "preserve"
+    tracks: tuple[MetadataTrackEdit, ...] = ()
+
+    _absolute_path = field_validator("source_path")(absolute_path)
+
+    @model_validator(mode="after")
+    def unique_tracks(self) -> MetadataEdit:
+        if len({track.number for track in self.tracks}) != len(self.tracks):
+            raise ValueError("duplicate metadata track edit")
+        return self
+
+
 class OutputJob(Contract):
     id: UUID = Field(default_factory=uuid4)
     output_path: Path
-    tracks: Annotated[tuple[TrackChoice, ...], Field(min_length=1)]
+    tracks: tuple[TrackChoice, ...]
     title: str | None = None
     tags: tuple[Tag, ...] = ()
     attachments: tuple[ExternalAttachment, ...] = ()
     extract: bool = False
     selection_notes: tuple[str, ...] = ()
     global_tags_xml: str | None = None
+    metadata_edit: MetadataEdit | None = None
 
     @model_serializer(mode="wrap")
     def serialize_job(self, handler):
@@ -309,12 +340,16 @@ class OutputJob(Contract):
             fields.pop("selection_notes", None)
         if self.global_tags_xml is None:
             fields.pop("global_tags_xml", None)
+        if self.metadata_edit is None:
+            fields.pop("metadata_edit", None)
         return fields
 
     _absolute_path = field_validator("output_path")(absolute_path)
 
     @property
     def required_schema_version(self) -> int:
+        if self.metadata_edit:
+            return 5
         if self.global_tags_xml or any(track.mux_options for track in self.tracks):
             return 4
         if (self.extract or self.selection_notes or not any(track.kind == StreamKind.VIDEO for track in self.tracks)
@@ -330,6 +365,21 @@ class OutputJob(Contract):
             raise ValueError("output jobs require resolved track names")
         if self.global_tags_xml is not None:
             parse_tags(self.global_tags_xml)
+        if len({t.name for t in self.tags}) != len(self.tags):
+            raise ValueError("duplicate global tag")
+        if self.metadata_edit:
+            edit = self.metadata_edit
+            if self.tracks or self.extract or self.attachments or self.global_tags_xml:
+                raise ValueError("metadata edits cannot contain mux or extraction operations")
+            if self.output_path.suffix.lower() != ".mkv":
+                raise ValueError("metadata output must end in .mkv")
+            if (edit.tags_mode in ("merge", "replace")) != bool(self.tags):
+                raise ValueError("global tags are required in merge or replace mode")
+            if self.title is not None and ("\x00" in self.title or len(self.title) > 1000):
+                raise ValueError("container title is too long or contains NUL")
+            if self.title is None and not edit.tracks and edit.tags_mode == "preserve":
+                raise ValueError("choose metadata to edit before reviewing outputs")
+            return self
         if self.extract:
             if len(self.tracks) != 1 or self.tracks[0].kind not in (StreamKind.AUDIO, StreamKind.SUBTITLE):
                 raise ValueError("standalone extraction requires exactly one audio or subtitle track")
@@ -344,8 +394,6 @@ class OutputJob(Contract):
         ids = {(t.source_path, t.stream_index) for t in self.tracks}
         if len(ids) != len(self.tracks):
             raise ValueError("duplicate track selection")
-        if len({t.name for t in self.tags}) != len(self.tags):
-            raise ValueError("duplicate global tag")
         if len({a.name.casefold() for a in self.attachments}) != len(self.attachments):
             raise ValueError("duplicate external attachment name")
         if not any(t.kind != StreamKind.ATTACHMENT for t in self.tracks):
@@ -354,7 +402,7 @@ class OutputJob(Contract):
 
 
 class MuxPlan(Contract):
-    schema_version: Literal[1, 2, 3, 4] = 1
+    schema_version: Literal[1, 2, 3, 4, 5] = 1
     id: UUID = Field(default_factory=uuid4)
     session_id: UUID
     assets: Annotated[tuple[MediaAsset, ...], Field(min_length=1)]
@@ -375,6 +423,8 @@ class MuxPlan(Contract):
         for job in self.jobs:
             if self.schema_version < job.required_schema_version:
                 raise ValueError(f"output options require mux plan schema version {job.required_schema_version}")
+            if job.metadata_edit and job.metadata_edit.source_path not in assets:
+                raise ValueError("metadata edit must refer to a probed source")
             for choice in job.tracks:
                 asset = assets.get(choice.source_path)
                 stream = next((s for s in asset.streams if s.index == choice.stream_index), None) if asset else None

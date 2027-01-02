@@ -72,7 +72,7 @@ class StoreTests(unittest.TestCase):
         try:
             self.assertEqual(other.get_plan(self.plan.id),saved)
             with other.engine.connect() as conn:
-                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(),"0004")
+                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(),"0006")
         finally:
             other.close()
 
@@ -105,7 +105,7 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(claimed.id, run_id)
             self.assertEqual(claimed.state, "running")
             with reopened.engine.connect() as conn:
-                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0004")
+                self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar(), "0006")
                 self.assertIn("uq_active_output", {
                     row.name for row in conn.exec_driver_sql("PRAGMA index_list('jobs')")
                 })
@@ -355,7 +355,7 @@ def test_background_download_extract_and_running_cancellation(tmp_path):
 
                 response = await client.post(endpoint, json={**download, "url": url + "/slow", "filename": "slow.mkv", "extract": False})
                 running_id = response.json()["id"]
-                await status(running_id, lambda job: started.is_set() and job["completed_bytes"] > 0)
+                await status(running_id, lambda job: started.is_set() and (job["bytes_per_second"] or 0) > 0)
                 cancelled = await client.post(f"/api/acquisition-jobs/{running_id}/cancel")
                 assert cancelled.json()["cancel_requested"]
                 cancelled = await status(running_id, lambda job: job["state"] == "cancelled")
@@ -434,7 +434,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             media = base / "media"
             media.mkdir()
             token = "test-token-long-enough"
-            app = create_app(Settings(token=token, roots=(media,), data_dir=base / "state"))
+            app = create_app(Settings(token=token, roots=(media,), data_dir=base / "state", allow_network=False))
             async with app.router.lifespan_context(app):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                              headers={"Authorization": f"Bearer {token}"}) as client:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.server
 import io
+import random
 import stat
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mux_core.acquisition import (
-    AcquisitionLimits, _aria_args, _aria_download, _seven_members, _stream_tool,
+    AcquisitionLimits, AriaOptions, DownloadSource, _aria_args, _aria_download, _seven_members, _stream_tool,
     acquire_archive, acquire_local, acquire_url,
 )
 from mux_core.errors import AcquisitionError
@@ -175,6 +176,28 @@ class LocalAndArchiveTests(AcquisitionFixture):
                        check=True, capture_output=True, timeout=20)
         result = acquire_archive(archive, workspace=self.stage, backend="7zip")
         self.assertEqual(result.files[0].path.read_bytes(), fixture.read_bytes())
+
+    @unittest.skipUnless(any(shutil.which(n) for n in ("7z", "7zz", "7za")), "7-Zip executable unavailable")
+    def test_encrypted_volume_set_requires_all_parts_and_the_password(self):
+        executable = next(shutil.which(n) for n in ("7z", "7zz", "7za") if shutil.which(n))
+        fixture = self.root / "fixture.srt"
+        fixture.write_bytes(random.Random(7).randbytes(7600))
+        password = "LocalFixturePassword"
+        subprocess.run([executable, "a", "-v2k", "-mhe=on", f"-p{password}", "split.7z", fixture.name],
+                       cwd=self.root, check=True, capture_output=True, timeout=20)
+        first, *volumes = sorted(self.root.glob("split.7z.*"))
+        originals = {path: path.read_bytes() for path in (first, *volumes)}
+        with self.assertRaises(AcquisitionError):
+            acquire_archive(first, workspace=self.stage)
+        with self.assertRaises(AcquisitionError):
+            acquire_archive(first, workspace=self.stage, volumes=tuple(volumes), password="WrongFixturePassword")
+        self.assert_clean()
+        progress = []
+        result = acquire_archive(first, workspace=self.stage, volumes=tuple(volumes), password=password,
+                                 progress=lambda count, total: progress.append((count, total)))
+        self.assertEqual(result.files[0].path.read_bytes(), fixture.read_bytes())
+        self.assertEqual(progress[-1], (fixture.stat().st_size,) * 2)
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
 
     @unittest.skipUnless(any(shutil.which(n) for n in ("7z", "7zz", "7za")), "7-Zip executable unavailable")
     def test_real_tar_and_compressed_tar_stage_the_members(self):
@@ -335,6 +358,21 @@ class URLTests(AcquisitionFixture):
         result = acquire_url(self.url + "/test", filename="file.srt", workspace=self.stage,
                              backend="aria2", allow_network=True, limits=AcquisitionLimits(timeout=20))
         self.assertEqual(result.files[0].path.read_bytes(), _FixtureHTTP.payload)
+
+    @unittest.skipUnless(shutil.which("aria2c"), "Aria2 executable unavailable")
+    def test_grouped_downloads_share_one_staging_directory(self):
+        source = self.url + "/test"
+        settings = AriaOptions(connections=2, max_tries=2, speed_kib=256, timeout_seconds=12)
+        args = _aria_args("aria2c", source, self.stage / "first.srt", settings)
+        self.assertIn("--max-download-limit=256K", args)
+        self.assertIn("--split=2", args)
+        progress = []
+        staged = acquire_url(source, filename="first.srt", workspace=self.stage, backend="aria2", options=settings,
+                             parts=(DownloadSource(url=source, filename="second.srt"),), allow_network=True,
+                             progress=lambda done, total: progress.append((done, total)))
+        self.assertEqual([file.path.name for file in staged.files], ["first.srt", "second.srt"])
+        self.assertTrue(all(file.path.parent == staged.staging_path for file in staged.files))
+        self.assertEqual(progress[-1], (len(_FixtureHTTP.payload) * 2,) * 2)
 
     @unittest.skipUnless(shutil.which("aria2c"), "Aria2 executable unavailable")
     def test_aria2_reports_known_total_during_transfer(self):

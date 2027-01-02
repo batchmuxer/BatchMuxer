@@ -5,20 +5,22 @@ import type { Job } from './types';
 const stages: Record<string, string> = {
   queued: 'Queued', starting: 'Starting', identify: 'Checking sources', isolate: 'Isolating track',
   encode: 'Encoding audio', mux: 'Assembling MKV', extract: 'Extracting track',
+  copy_source: 'Copying source', edit_metadata: 'Editing metadata',
   validate: 'Validating output', publish: 'Publishing', complete: 'Published',
   succeeded: 'Published', failed: 'Failed', cancelled: 'Cancelled',
 };
-const isActive = (job: Job) => job.state === 'queued' || job.state === 'running';
+export const isActive = (job: { state: Job['state'] }) => job.state === 'queued' || job.state === 'running';
 const tone = (state: Job['state']) => state === 'succeeded' ? 'green' : state === 'failed' ? 'red' : state === 'cancelled' ? 'amber' : 'neutral';
 
-export function QueueWorkspace({ jobs, busy, onCancel, onLog }: {
+export function QueueWorkspace({ jobs, busy, history = false, onCancel, onLog }: {
   jobs: Job[];
   busy: boolean;
+  history?: boolean;
   onCancel: (job: Job) => void;
   onLog: (job: Job) => void;
 }) {
   const [batchId, setBatchId] = useState('');
-  if (!jobs.length) return <p className="empty">No queued jobs</p>;
+  if (!jobs.length) return <p className="empty">{history ? 'No completed output jobs' : 'No queued jobs'}</p>;
 
   const groups = new Map<string, Job[]>();
   for (const job of jobs) {
@@ -59,15 +61,17 @@ export function QueueWorkspace({ jobs, busy, onCancel, onLog }: {
       </div>
     </section>
     <div className="table-wrap"><table className="queue-table">
-      <thead><tr><th>Output</th><th>State</th><th>Stage</th><th>Progress</th><th>Message</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Output</th><th>Operation</th><th>State</th><th>Stage</th><th>Progress</th>{history && <th>Finished</th>}<th>Message</th><th>Actions</th></tr></thead>
       <tbody>{jobs.map(job => <tr key={job.id}>
         <td title={job.output_path}>{basename(job.output_path)}</td>
+        <td>{job.operation === 'metadata' ? 'Metadata edit' : job.operation === 'extract' ? 'Extraction' : 'Mux'}</td>
         <td><span className={`badge ${tone(job.state)}`}>{job.state}</span></td>
         <td>{stages[job.stage] ?? job.stage}</td>
         <td><div className="queue-meter" data-state={job.state}>
           <progress value={job.progress} max={100} aria-label={`Progress for ${basename(job.output_path)}`} />
           <span>{job.progress}%</span>
         </div></td>
+        {history && <td><time dateTime={job.updated_at}>{new Date(job.updated_at).toLocaleString()}</time></td>}
         <td>{job.error || job.result?.warning || job.message}</td>
         <td><div className="row-actions">
           <button type="button" onClick={() => onLog(job)}>View log</button>

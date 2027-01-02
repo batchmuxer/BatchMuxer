@@ -52,6 +52,7 @@ class WorkspaceSettings(Contract):
     schema_version: Literal[1] = 1
     name: str = Field(min_length=1, max_length=250)
     kind: SessionKind
+    single: bool = False
     sources: tuple[SourceGroup, ...] = ()
     match_options: MatchOptions = Field(default_factory=MatchOptions)
     reference: EpisodeKey | None = None

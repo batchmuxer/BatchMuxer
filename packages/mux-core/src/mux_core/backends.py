@@ -13,6 +13,7 @@ TOOLS: dict[str, tuple[str, ...]] = {
     "ffprobe": ("ffprobe",),
     "ffmpeg": ("ffmpeg",),
     "mkvmerge": ("mkvmerge",),
+    "mkvpropedit": ("mkvpropedit",),
     "aria2": ("aria2c",),
     "7zip": ("7z", "7zz", "7za"),
 }
@@ -32,12 +33,13 @@ def discover_tools() -> tuple[ToolStatus, ...]:
     return tuple(statuses)
 
 
-def run_tool(args: Sequence[str], *, timeout: float = 30) -> str:
+def run_tool(args: Sequence[str], *, timeout: float = 30, stdin_text: str | None = None) -> str:
     if not args:
         raise ValueError("external tool requires an executable")
     try:
         result = subprocess.run(
-            list(args), shell=False, stdin=subprocess.DEVNULL, capture_output=True,
+            list(args), shell=False, capture_output=True,
+            **({"input": stdin_text} if stdin_text is not None else {"stdin": subprocess.DEVNULL}),
             text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False,
         )
     except subprocess.TimeoutExpired as exc:
